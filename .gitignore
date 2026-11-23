@@ -1,0 +1,29 @@
+﻿# Ambientes e segredos
+.env
+.env.*
+!.env.example
+
+# Dados descartáveis de desenvolvimento Docker
+docker/dev-data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.db
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
