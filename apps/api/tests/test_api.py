@@ -562,3 +562,107 @@ def test_ws_console_auth_origin_isolation_relay_and_clean_close() -> None:
     assert state["closed"] == 1
     assert state["headers"] == {"Cookie": "token=crafty-secret-jwt"}
     assert f"id={SRV_ID}" in state["url"]
+
+
+def test_stdin_rejects_control_chars_and_line_separators_before_strip() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if request.url.path == f"/api/v2/servers/{SRV_ID}/stdin":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(create_app(crafty_client=client))
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+
+    for bad_cmd in ("list\n", "list\r", "list\r\n", "list\u2028stop", "list\u2029stop", "list\x00", "list\x1b[31m", "list\x7f", "\tlist"):
+        resp = tc.post(f"/api/servers/{SRV_ID}/stdin", json={"command": bad_cmd}, headers=CSRF_HEADERS)
+        assert resp.status_code == 400, f"Expected 400 for {bad_cmd!r}, got {resp.status_code}"
+
+
+def test_logs_rejects_html_true_and_forces_html_false() -> None:
+    seen_html_params: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if request.url.path == f"/api/v2/servers/{SRV_ID}/logs":
+            seen_html_params.append(request.url.params.get("html"))
+            return httpx.Response(200, json={"status": "ok", "data": ["[INFO] ok"]})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(create_app(crafty_client=client))
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+
+    assert tc.get(f"/api/servers/{SRV_ID}/logs?html=true").status_code == 400
+    assert seen_html_params == []
+
+    ok = tc.get(f"/api/servers/{SRV_ID}/logs")
+    assert ok.status_code == 200
+    assert seen_html_params == ["false"]
+
+
+def test_ws_handshake_toctou_and_idle_session_expiry() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    store = SessionStore(ttl_seconds=60)
+    opened = {"count": 0}
+    revoke_on_logs = {"enabled": True}
+
+    class IdleUpstreamWS:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> str:
+            await asyncio.sleep(30)
+            raise StopAsyncIteration
+
+    @asynccontextmanager
+    async def idle_connector(url: str, headers: dict[str, str], ssl_ctx):
+        opened["count"] += 1
+        yield IdleUpstreamWS()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if request.url.path == f"/api/v2/servers/{SRV_ID}/logs":
+            if revoke_on_logs["enabled"]:
+                # Simulate logout happening concurrently during pre-auth check (B-F2-1 TOCTOU)
+                for sid in list(store._sessions.keys()):
+                    store.delete(sid)
+            return httpx.Response(200, json={"status": "ok", "data": []})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(
+        create_app(
+            crafty_client=client,
+            session_store=store,
+            ws_connector=idle_connector,
+            ws_session_check_interval=0.05,
+        )
+    )
+
+    # 1. TOCTOU: session revoked during pre-auth logs check -> handshake rejected, upstream never opened
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console", headers={"Origin": "http://localhost:5173"}):
+            pass
+    assert opened["count"] == 0
+
+    # 2. Idle WS closes with 4001 when session expires/is deleted (B-F2-2)
+    revoke_on_logs["enabled"] = False
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+    with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console", headers={"Origin": "http://localhost:5173"}) as ws:
+        assert ws.receive_json() == {"type": "connected", "server_id": SRV_ID}
+        for sid in list(store._sessions.keys()):
+            store.delete(sid)
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            ws.receive_text()
+        assert exc_info.value.code == 4001
+    assert opened["count"] == 1

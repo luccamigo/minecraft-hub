@@ -95,6 +95,7 @@ def create_app(
     session_store: SessionStore | None = None,
     login_limiter: LoginRateLimiter | None = None,
     ws_connector: WsConnector | None = None,
+    ws_session_check_interval: float = 5.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     crafty = crafty_client or CraftyClient(cfg.crafty_base_url, verify_tls=cfg.crafty_verify_tls)
@@ -179,8 +180,8 @@ def create_app(
 
         limiter.reset(ip_key)
         limiter.reset(user_key)
-        await _close_session_websockets(mchub_session)
         sessions.delete(mchub_session)
+        await _close_session_websockets(mchub_session)
         session_id = sessions.create(crafty_token=token, username=payload.username)
         response.set_cookie(
             key=SESSION_COOKIE,
@@ -197,8 +198,8 @@ def create_app(
         response: Response,
         mchub_session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     ) -> dict:
-        await _close_session_websockets(mchub_session)
         sessions.delete(mchub_session)
+        await _close_session_websockets(mchub_session)
         response.delete_cookie(
             key=SESSION_COOKIE,
             httponly=True,
@@ -266,6 +267,8 @@ def create_app(
         session: SessionRecord = Depends(require_session),
     ) -> dict:
         sid = validate_server_id(server_id)
+        if html:
+            raise HTTPException(status_code=400, detail="Formato HTML de logs não é permitido.")
         try:
             logs = await crafty.get_server_logs(
                 session.crafty_token,
@@ -273,7 +276,7 @@ def create_app(
                 file=file,
                 colors=colors,
                 raw=raw,
-                html=html,
+                html=False,
             )
         except CraftyError as exc:
             msg = "Sem permissão para visualizar os logs deste servidor." if exc.status_code == 403 else "Não foi possível carregar os logs do servidor."
@@ -303,8 +306,14 @@ def create_app(
         session: SessionRecord = Depends(require_session),
     ) -> dict:
         sid = validate_server_id(server_id)
-        command = payload.command.strip()
-        if not command or "\n" in command or "\r" in command:
+        raw_command = payload.command
+        if any(
+            ch in ("\r", "\n", "\u2028", "\u2029") or ord(ch) < 32 or ord(ch) == 0x7F
+            for ch in raw_command
+        ):
+            raise HTTPException(status_code=400, detail="Comando contém caracteres de controle não permitidos.")
+        command = raw_command.strip()
+        if not command:
             raise HTTPException(status_code=400, detail="Comando inválido.")
         try:
             await crafty.send_stdin(session.crafty_token, sid, command)
@@ -344,6 +353,12 @@ def create_app(
             await websocket.close(code=1008, reason="Sem permissão para acessar o console deste servidor.")
             return
 
+        # Revalidate session after async pre-check to close TOCTOU window (B-F2-1)
+        session = sessions.get(session_id)
+        if not session:
+            await websocket.close(code=1008, reason="Sessão inválida ou expirada.")
+            return
+
         await websocket.accept()
         active_ws_by_session.setdefault(session_id, set()).add(websocket)
 
@@ -353,23 +368,38 @@ def create_app(
 
         try:
             async with connector(upstream_url, upstream_headers, ssl_ctx) as upstream:
+                if not sessions.get(session_id):
+                    await websocket.close(code=4001, reason="Sessão expirada.")
+                    return
                 await websocket.send_json({"type": "connected", "server_id": sid})
 
                 async def pump_upstream() -> None:
-                    async for raw_msg in upstream:
-                        if not sessions.get(session_id):
-                            await websocket.close(code=4001, reason="Sessão expirada.")
-                            return
-                        if isinstance(raw_msg, bytes):
-                            raw_msg = raw_msg.decode("utf-8", errors="replace")
-                        translated = _translate_crafty_ws_message(raw_msg, sid)
-                        if translated is not None:
-                            await websocket.send_json(translated)
+                    try:
+                        async for raw_msg in upstream:
+                            if not sessions.get(session_id):
+                                await websocket.close(code=4001, reason="Sessão expirada.")
+                                return
+                            if isinstance(raw_msg, bytes):
+                                raw_msg = raw_msg.decode("utf-8", errors="replace")
+                            translated = _translate_crafty_ws_message(raw_msg, sid)
+                            if translated is not None:
+                                await websocket.send_json(translated)
+                    except (WebSocketDisconnect, asyncio.CancelledError):
+                        return
 
                 async def pump_client() -> None:
                     try:
                         while True:
-                            raw_client = await websocket.receive_text()
+                            try:
+                                raw_client = await asyncio.wait_for(
+                                    websocket.receive_text(),
+                                    timeout=ws_session_check_interval,
+                                )
+                            except asyncio.TimeoutError:
+                                if not sessions.get(session_id):
+                                    await websocket.close(code=4001, reason="Sessão expirada.")
+                                    return
+                                continue
                             if not sessions.get(session_id):
                                 await websocket.close(code=4001, reason="Sessão expirada.")
                                 return
@@ -379,20 +409,26 @@ def create_app(
                                 continue
                             if isinstance(msg, dict) and msg.get("type") == "ping":
                                 await websocket.send_json({"type": "pong"})
-                    except WebSocketDisconnect:
+                    except (WebSocketDisconnect, asyncio.CancelledError):
                         return
 
                 t_up = asyncio.create_task(pump_upstream())
                 t_cl = asyncio.create_task(pump_client())
-                done, pending = await asyncio.wait({t_up, t_cl}, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                try:
+                    done, pending = await asyncio.wait({t_up, t_cl}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in (t_up, t_cl):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(t_up, t_cl, return_exceptions=True)
+
                 for task in done:
+                    if task.cancelled():
+                        continue
                     exc = task.exception()
                     if exc is not None and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
                         raise exc
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, asyncio.CancelledError):
             pass
         except Exception:
             try:
