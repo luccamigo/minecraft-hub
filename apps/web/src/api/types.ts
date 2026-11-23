@@ -1,0 +1,56 @@
+export interface HealthStatus {
+  status: "ok" | "degraded" | "error";
+  craftyConnected: boolean;
+  craftyStatus?: string;
+  detail?: string;
+  version?: string;
+}
+
+export interface UserSession {
+  username: string;
+  userId?: string;
+  roles: string[];
+  permissions: string[];
+  superuser?: boolean;
+}
+
+export interface ServerSummary {
+  server_id: string;
+  server_name: string;
+  type?: string | null;
+  running?: boolean | null;
+  status?: string | null;
+  version?: string | null;
+  server_port?: number | null;
+}
+
+export interface ServerMetrics {
+  running: boolean;
+  status: string;
+  cpu: number | null;
+  memoryPercent: number | null;
+  memoryUsage: string | null;
+  playersOnline: number | null;
+  playersMax: number | null;
+  players: string[];
+  version: string | null;
+  worldName: string | null;
+  uptime: string | null;
+  port: number | null;
+  updating: boolean;
+  waitingStart: boolean;
+  crashed: boolean;
+}
+
+export interface ServerDetail extends ServerSummary {
+  metrics: ServerMetrics;
+}
+
+export type ServerAction = "start_server" | "stop_server" | "restart_server";
+
+export interface ActionResult {
+  ok: boolean;
+  action: ServerAction;
+  server_id: string;
+  message?: string;
+}
