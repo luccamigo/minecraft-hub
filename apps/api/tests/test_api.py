@@ -224,3 +224,341 @@ def test_servers_status_list_format_crafty_49() -> None:
     assert by_id[srv_offline]["runtime"]["running"] is False
     assert by_id[srv_by_server_id]["runtime"]["running"] is True
     assert by_id[srv_missing]["runtime"] == {}
+
+
+def test_server_stats_history_and_logs_normalization() -> None:
+    stopped_id = "22222222-2222-4333-8444-555555555555"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if path == f"/api/v2/servers/{SRV_ID}/stats":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": {
+                        "stats_id": 22,
+                        "created": "2026-11-23T17:38:18.439793",
+                        "server_id": {"server_id": SRV_ID, "server_name": "Survival"},
+                        "started": "2026-11-23 20:37:18",
+                        "running": True,
+                        "cpu": 12.5,
+                        "mem": "1.4GB",
+                        "mem_percent": 18.0,
+                        "world_name": "Survival",
+                        "world_size": "222.6MB",
+                        "server_port": 25565,
+                        "online": 2,
+                        "max": 20,
+                        "players": "['Steve', 'Alex']",
+                        "desc": "A Minecraft Server",
+                        "icon": "",
+                        "version": "Paper 26.3",
+                        "updating": False,
+                        "waiting_start": False,
+                        "crashed": False,
+                        "importing": False,
+                    },
+                },
+            )
+        if path == f"/api/v2/servers/{stopped_id}/stats":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": {
+                        "stats_id": 83,
+                        "created": "2026-11-23T18:10:17.928925",
+                        "server_id": {"server_id": stopped_id, "server_name": "Parado"},
+                        "started": "False",
+                        "running": False,
+                        "cpu": 0.0,
+                        "mem": 0.0,
+                        "mem_percent": 0.0,
+                        "world_name": "Parado",
+                        "world_size": "222.7MB",
+                        "server_port": 25565,
+                        "online": 0,
+                        "max": 0,
+                        "players": "False",
+                        "desc": "False",
+                        "icon": None,
+                        "version": "False",
+                    },
+                },
+            )
+        if path == f"/api/v2/servers/{SRV_ID}/history":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": [
+                        {
+                            "created": "2026-11-23T17:30:00",
+                            "server_id": {"server_id": SRV_ID},
+                            "running": False,
+                            "cpu": 0.0,
+                            "mem": 0.0,
+                            "mem_percent": 0.0,
+                            "online": 0,
+                            "max": 0,
+                            "players": "False",
+                        },
+                        {
+                            "created": "2026-11-23T17:35:00",
+                            "server_id": {"server_id": SRV_ID},
+                            "running": True,
+                            "cpu": 15.2,
+                            "mem": "512MB",
+                            "mem_percent": 6.4,
+                            "online": 1,
+                            "max": 20,
+                            "players": '["Steve"]',
+                        },
+                        {
+                            "created": "2026-11-23T17:40:00",
+                            "server_id": {"server_id": SRV_ID},
+                            "running": True,
+                            "cpu": 21.0,
+                            "mem": "1.0GB",
+                            "mem_percent": 12.8,
+                            "online": 2,
+                            "max": 20,
+                            "players": '["Steve", "Alex"]',
+                        },
+                    ],
+                },
+            )
+        if path == f"/api/v2/servers/{SRV_ID}/logs":
+            assert request.url.params.get("file") == "true"
+            assert request.url.params.get("colors") == "false"
+            return httpx.Response(
+                200,
+                json={"status": "ok", "data": ["[INFO] Starting server", "[INFO] Done!"]},
+            )
+        if path == f"/api/v2/servers/{FORBIDDEN_SRV_ID}/logs":
+            return httpx.Response(403, json={"status": "error", "error": "NOT_AUTHORIZED"})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(create_app(crafty_client=client))
+
+    assert tc.get(f"/api/servers/{SRV_ID}/stats").status_code == 401
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+
+    online_resp = tc.get(f"/api/servers/{SRV_ID}/stats")
+    assert online_resp.status_code == 200
+    st = online_resp.json()["stats"]
+    assert st["server_id"] == SRV_ID
+    assert st["running"] is True
+    assert st["cpu"] == 12.5
+    assert st["mem"] == "1.4GB"
+    assert st["mem_mb"] == 1433.6
+    assert st["players"] == ["Steve", "Alex"]
+    assert st["version"] == "Paper 26.3"
+    assert st["started"] == "2026-11-23 20:37:18"
+    assert st["icon"] is None
+
+    stopped_resp = tc.get(f"/api/servers/{stopped_id}/stats")
+    assert stopped_resp.status_code == 200
+    st_off = stopped_resp.json()["stats"]
+    assert st_off["running"] is False
+    assert st_off["started"] is None
+    assert st_off["version"] is None
+    assert st_off["desc"] is None
+    assert st_off["players"] == []
+    assert st_off["mem"] == "0 MB"
+    assert st_off["mem_mb"] == 0.0
+
+    hist_resp = tc.get(f"/api/servers/{SRV_ID}/history?limit=2")
+    assert hist_resp.status_code == 200
+    pts = hist_resp.json()["history"]
+    assert len(pts) == 2
+    assert pts[0]["mem_mb"] == 512.0
+    assert pts[0]["players"] == ["Steve"]
+    assert pts[1]["mem_mb"] == 1024.0
+    assert pts[1]["players"] == ["Steve", "Alex"]
+    assert "server_id" not in pts[0]
+
+    logs_resp = tc.get(f"/api/servers/{SRV_ID}/logs?file=true&colors=false")
+    assert logs_resp.status_code == 200
+    assert logs_resp.json()["logs"] == ["[INFO] Starting server", "[INFO] Done!"]
+
+    assert tc.get(f"/api/servers/{FORBIDDEN_SRV_ID}/logs").status_code == 403
+    assert tc.get("/api/servers/invalid-id/stats").status_code == 400
+
+
+def test_server_stdin_success_403_409_csrf_and_validation() -> None:
+    stopped_id = "22222222-2222-4333-8444-555555555555"
+    captured_stdin: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if path == "/api/v2/users/@me":
+            return httpx.Response(200, json={"status": "ok", "data": {"user_id": 2, "username": "viewer"}})
+        if path == f"/api/v2/servers/{SRV_ID}/stdin":
+            captured_stdin.append((request.headers.get("content-type", ""), request.read().decode("utf-8")))
+            return httpx.Response(200, json={"status": "ok"})
+        if path == f"/api/v2/servers/{FORBIDDEN_SRV_ID}/stdin":
+            # Crafty 4.9.0 returns HTTP 400 with error=NOT_AUTHORIZED for missing COMMANDS perm
+            return httpx.Response(400, json={"status": "error", "error": "NOT_AUTHORIZED", "error_data": "Insufficient perms"})
+        if path == f"/api/v2/servers/{stopped_id}/stdin":
+            # Crafty 4.9.0 returns HTTP 200 with status=error and error=SERVER_NOT_RUNNING
+            return httpx.Response(200, json={"status": "error", "error": "SERVER_NOT_RUNNING", "error_data": "SERVER NOT RUNNING"})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(create_app(crafty_client=client))
+    tc.post("/api/auth/login", json={"username": "viewer", "password": "secret"}, headers=CSRF_HEADERS)
+
+    # CSRF missing / invalid origin
+    assert tc.post(f"/api/servers/{SRV_ID}/stdin", json={"command": "list"}).status_code == 403
+    assert tc.post(
+        f"/api/servers/{SRV_ID}/stdin",
+        json={"command": "list"},
+        headers={CSRF_HEADER_NAME: CSRF_HEADER_VALUE, "Origin": "https://evil.example"},
+    ).status_code == 403
+
+    # Invalid UUID & invalid command
+    assert tc.post("/api/servers/not-a-uuid/stdin", json={"command": "list"}, headers=CSRF_HEADERS).status_code == 400
+    assert tc.post(f"/api/servers/{SRV_ID}/stdin", json={"command": "   "}, headers=CSRF_HEADERS).status_code == 400
+    assert tc.post(f"/api/servers/{SRV_ID}/stdin", json={"command": "list\nstop"}, headers=CSRF_HEADERS).status_code == 400
+
+    # Success sends text/plain raw command
+    ok = tc.post(f"/api/servers/{SRV_ID}/stdin", json={"command": "say hello"}, headers=CSRF_HEADERS)
+    assert ok.status_code == 200
+    assert ok.json() == {"status": "ok", "server_id": SRV_ID, "command": "say hello"}
+    assert captured_stdin == [("text/plain; charset=utf-8", "say hello")]
+
+    # 403 preserved without logging out
+    forb = tc.post(f"/api/servers/{FORBIDDEN_SRV_ID}/stdin", json={"command": "stop"}, headers=CSRF_HEADERS)
+    assert forb.status_code == 403
+    assert tc.get("/api/auth/me").status_code == 200
+
+    # 409 when server is stopped
+    stopped = tc.post(f"/api/servers/{stopped_id}/stdin", json={"command": "list"}, headers=CSRF_HEADERS)
+    assert stopped.status_code == 409
+
+
+def test_ws_console_auth_origin_isolation_relay_and_clean_close() -> None:
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    other_srv = "55555555-2222-4333-8444-555555555555"
+    state = {"opened": 0, "closed": 0, "url": "", "headers": {}}
+
+    class FakeUpstreamWS:
+        def __init__(self, messages: list[str]) -> None:
+            self._messages = list(messages)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> str:
+            if self._messages:
+                return self._messages.pop(0)
+            await asyncio.sleep(30)
+            raise StopAsyncIteration
+
+    @asynccontextmanager
+    async def fake_connector(url: str, headers: dict[str, str], ssl_ctx):
+        state["opened"] += 1
+        state["url"] = url
+        state["headers"] = dict(headers)
+        upstream = FakeUpstreamWS(
+            [
+                json.dumps({"event": "vterm_new_line", "data": {"line": "[INFO] Player joined"}}),
+                json.dumps({"event": "vterm_new_line", "data": {"id": other_srv, "line": "SHOULD NOT LEAK"}}),
+                json.dumps(
+                    {
+                        "event": "update_server_details",
+                        "data": {
+                            "id": SRV_ID,
+                            "running": True,
+                            "cpu": 7.5,
+                            "mem": "256MB",
+                            "mem_percent": 3.2,
+                            "online": 1,
+                            "max": 20,
+                            "players": '["Steve"]',
+                            "version": "Paper 26.3",
+                            "started": "False",
+                        },
+                    }
+                ),
+            ]
+        )
+        try:
+            yield upstream
+        finally:
+            state["closed"] += 1
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if path == f"/api/v2/servers/{SRV_ID}/logs":
+            return httpx.Response(200, json={"status": "ok", "data": []})
+        if path == f"/api/v2/servers/{FORBIDDEN_SRV_ID}/logs":
+            return httpx.Response(403, json={"status": "error", "error": "NOT_AUTHORIZED"})
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    tc = TestClient(create_app(crafty_client=client, ws_connector=fake_connector))
+
+    # 1. Without session -> rejected before opening upstream
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console", headers={"Origin": "http://localhost:5173"}):
+            pass
+    assert state["opened"] == 0
+
+    # Login
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+
+    # 2. Invalid or missing Origin -> rejected before opening upstream
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console", headers={"Origin": "https://evil.example"}):
+            pass
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console"):
+            pass
+    assert state["opened"] == 0
+
+    # 3. Forbidden server (no LOGS permission) -> rejected before opening upstream
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with tc.websocket_connect(f"/api/ws/servers/{FORBIDDEN_SRV_ID}/console", headers={"Origin": "http://localhost:5173"}):
+            pass
+    assert state["opened"] == 0
+
+    # 4. Authorized connection: relays filtered events, answers ping, never leaks token, closes cleanly
+    with tc.websocket_connect(f"/api/ws/servers/{SRV_ID}/console", headers={"Origin": "http://localhost:5173"}) as ws:
+        m0 = ws.receive_json()
+        assert m0 == {"type": "connected", "server_id": SRV_ID}
+        assert "crafty-secret-jwt" not in json.dumps(m0)
+
+        m1 = ws.receive_json()
+        assert m1 == {"type": "log", "server_id": SRV_ID, "line": "[INFO] Player joined"}
+
+        m2 = ws.receive_json()
+        assert m2["type"] == "stats"
+        assert m2["server_id"] == SRV_ID
+        assert m2["stats"]["running"] is True
+        assert m2["stats"]["mem_mb"] == 256.0
+        assert m2["stats"]["players"] == ["Steve"]
+        assert m2["stats"]["started"] is None
+
+        ws.send_json({"type": "ping"})
+        m3 = ws.receive_json()
+        assert m3 == {"type": "pong"}
+
+    assert state["opened"] == 1
+    assert state["closed"] == 1
+    assert state["headers"] == {"Cookie": "token=crafty-secret-jwt"}
+    assert f"id={SRV_ID}" in state["url"]
