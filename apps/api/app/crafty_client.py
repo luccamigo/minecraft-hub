@@ -1,4 +1,4 @@
-﻿from typing import Any
+from typing import Any
 import httpx
 
 
@@ -46,7 +46,7 @@ class CraftyClient:
         data = await self._request("POST", "/api/v2/auth/login", json=payload)
         token = (data.get("data") or {}).get("token")
         if not isinstance(token, str) or not token:
-            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "Crafty não retornou token válido.")
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "Resposta inválida do Crafty.")
         return token
 
     async def get_me(self, token: str) -> dict[str, Any]:
@@ -106,8 +106,13 @@ class CraftyClient:
         if resp.status_code >= 400 or body.get("status") == "error":
             err_code = str(body.get("error") or f"HTTP_{resp.status_code}")
             err_detail = str(body.get("error_data") or err_code)
-            mapped_status = 401 if resp.status_code in (401, 403) else (403 if err_code == "NOT_AUTHORIZED" else resp.status_code)
-            if mapped_status < 400:
+            if resp.status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
+                mapped_status = 401
+            elif resp.status_code == 403 or err_code == "NOT_AUTHORIZED":
+                mapped_status = 403
+            elif resp.status_code >= 400:
+                mapped_status = resp.status_code
+            else:
                 mapped_status = 400
             raise CraftyError(mapped_status, err_code, err_detail)
         return body
