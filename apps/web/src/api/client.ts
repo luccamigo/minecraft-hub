@@ -1,10 +1,13 @@
 import type {
   ActionResult,
+  ConsoleWsMessage,
   HealthStatus,
+  HistoryPoint,
   ServerAction,
   ServerDetail,
   ServerMetrics,
   ServerSummary,
+  StdinResult,
   UserSession,
 } from "./types";
 
@@ -58,6 +61,30 @@ export function resolveApiUrl(
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   if (!trimmed) return normalizedPath;
   return `${trimmed}${normalizedPath}`;
+}
+
+export function resolveWsUrl(
+  path: string,
+  baseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL,
+): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const trimmed =
+    typeof baseUrl === "string" ? baseUrl.trim().replace(/\/+$/, "") : "";
+  if (trimmed) {
+    const wsBase = trimmed
+      .replace(/^https:\/\//i, "wss://")
+      .replace(/^http:\/\//i, "ws://");
+    return `${wsBase}${normalizedPath}`;
+  }
+  const proto =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "wss:"
+      : "ws:";
+  const host =
+    typeof window !== "undefined" && window.location.host
+      ? window.location.host
+      : "127.0.0.1:5173";
+  return `${proto}//${host}${normalizedPath}`;
 }
 
 function asId(value: unknown): string | undefined {
@@ -162,9 +189,11 @@ async function requestJson(
         ? "Sessão expirada ou credenciais inválidas."
         : response.status === 403
           ? "Você não tem permissão para executar esta operação."
-          : response.status === 502 || response.status === 503
-            ? "O Crafty Controller está inacessível no momento."
-            : `Erro na requisição (HTTP ${response.status}).`;
+          : response.status === 409
+            ? "O servidor não está em estado compatível com esta operação."
+            : response.status === 502 || response.status === 503
+              ? "O Crafty Controller está inacessível no momento."
+              : `Erro na requisição (HTTP ${response.status}).`;
     const rec = asRecord(payload);
     throw new ApiError(
       extractErrorMessage(payload, fallback),
@@ -286,6 +315,86 @@ function normalizeServerSummary(raw: unknown): ServerSummary | null {
   };
 }
 
+export function normalizeServerMetrics(
+  statsNode: JsonRecord,
+  serverNode: JsonRecord = {},
+  runtimeNode: JsonRecord | null = null,
+  data: JsonRecord = {},
+  summary?: ServerSummary,
+): ServerMetrics {
+  const running =
+    asBoolean(statsNode.running) ??
+    asBoolean(runtimeNode?.running) ??
+    asBoolean(serverNode.running) ??
+    asBoolean(data.running) ??
+    asString(statsNode.status)?.toLowerCase() === "running";
+
+  const crashed = asBoolean(statsNode.crashed) ?? false;
+  const updating = asBoolean(statsNode.updating) ?? false;
+  const waitingStart = asBoolean(statsNode.waiting_start) ?? false;
+
+  const status =
+    asString(statsNode.status) ??
+    asString(runtimeNode?.status) ??
+    asString(serverNode.status) ??
+    (crashed
+      ? "crashed"
+      : updating
+        ? "updating"
+        : waitingStart
+          ? "starting"
+          : running
+            ? "running"
+            : "stopped");
+
+  const players = asStringArray(statsNode.players);
+
+  return {
+    running,
+    status,
+    cpu: asNumber(statsNode.cpu) ?? asNumber(statsNode.cpu_percent),
+    memoryPercent:
+      asNumber(statsNode.mem_percent) ?? asNumber(statsNode.memory_percent),
+    memoryUsage:
+      asDisplayString(statsNode.mem) ??
+      asDisplayString(statsNode.memory_usage) ??
+      asDisplayString(statsNode.memory),
+    memoryMb: asNumber(statsNode.mem_mb) ?? asNumber(statsNode.memory_mb),
+    playersOnline:
+      asNumber(statsNode.online) ?? asNumber(statsNode.players_online),
+    playersMax: asNumber(statsNode.max) ?? asNumber(statsNode.players_max),
+    players,
+    version:
+      asDisplayString(statsNode.version) ??
+      asDisplayString(serverNode.version) ??
+      summary?.version ??
+      null,
+    worldName:
+      asDisplayString(statsNode.world_name) ??
+      asDisplayString(serverNode.world_name) ??
+      null,
+    worldSize:
+      asDisplayString(statsNode.world_size) ??
+      asDisplayString(serverNode.world_size) ??
+      null,
+    uptime:
+      asDisplayString(statsNode.started) ??
+      asDisplayString(statsNode.uptime) ??
+      asDisplayString(data.uptime) ??
+      null,
+    port:
+      asNumber(serverNode.server_port) ??
+      asNumber(statsNode.server_port) ??
+      asNumber(statsNode.port) ??
+      asNumber(data.port) ??
+      summary?.server_port ??
+      null,
+    updating,
+    waitingStart,
+    crashed,
+  };
+}
+
 export async function listServers(): Promise<ServerSummary[]> {
   const payload = await requestJson("/api/servers");
   let list: unknown[] = [];
@@ -326,80 +435,112 @@ export async function getServer(
     server_name: asString(data.server_name) ?? serverId,
   };
 
-  const running =
-    asBoolean(statsNode.running) ??
-    asBoolean(runtimeNode?.running) ??
-    asBoolean(serverNode.running) ??
-    asBoolean(data.running) ??
-    asString(statsNode.status)?.toLowerCase() === "running";
-
-  const crashed = asBoolean(statsNode.crashed) ?? false;
-  const updating = asBoolean(statsNode.updating) ?? false;
-  const waitingStart = asBoolean(statsNode.waiting_start) ?? false;
-
-  const status =
-    asString(statsNode.status) ??
-    asString(runtimeNode?.status) ??
-    asString(serverNode.status) ??
-    (crashed
-      ? "crashed"
-      : updating
-        ? "updating"
-        : waitingStart
-          ? "starting"
-          : running
-            ? "running"
-            : "stopped");
-
-  const playersRaw = statsNode.players;
-  const players = Array.isArray(playersRaw)
-    ? playersRaw.filter((p): p is string => typeof p === "string")
-    : [];
-
-  const metrics: ServerMetrics = {
-    running,
-    status,
-    cpu: asNumber(statsNode.cpu) ?? asNumber(statsNode.cpu_percent),
-    memoryPercent:
-      asNumber(statsNode.mem_percent) ?? asNumber(statsNode.memory_percent),
-    memoryUsage:
-      asDisplayString(statsNode.mem) ??
-      asDisplayString(statsNode.memory_usage) ??
-      asDisplayString(statsNode.memory),
-    playersOnline:
-      asNumber(statsNode.online) ?? asNumber(statsNode.players_online),
-    playersMax: asNumber(statsNode.max) ?? asNumber(statsNode.players_max),
-    players,
-    version:
-      asDisplayString(statsNode.version) ??
-      asDisplayString(serverNode.version) ??
-      summary.version ??
-      null,
-    worldName:
-      asDisplayString(statsNode.world_name) ??
-      asDisplayString(serverNode.world_name) ??
-      null,
-    uptime:
-      asDisplayString(statsNode.started) ??
-      asDisplayString(statsNode.uptime) ??
-      asDisplayString(data.uptime) ??
-      null,
-    port:
-      asNumber(serverNode.server_port) ??
-      asNumber(statsNode.port) ??
-      asNumber(data.port) ??
-      summary.server_port ??
-      null,
-    updating,
-    waitingStart,
-    crashed,
-  };
+  const metrics = normalizeServerMetrics(
+    statsNode,
+    serverNode,
+    runtimeNode,
+    data,
+    summary,
+  );
 
   return {
     ...summary,
     running: metrics.running,
     status: metrics.status,
     metrics,
+  };
+}
+
+export async function getServerStats(
+  serverId: string,
+  signal?: AbortSignal,
+): Promise<ServerMetrics> {
+  const payload = await requestJson(
+    `/api/servers/${encodeURIComponent(serverId)}/stats`,
+    signal ? { signal } : {},
+  );
+  const root = asRecord(payload) ?? {};
+  const statsNode = asRecord(root.stats) ?? asRecord(root.data) ?? root;
+  return normalizeServerMetrics(statsNode);
+}
+
+export async function getServerHistory(
+  serverId: string,
+  limit = 120,
+  signal?: AbortSignal,
+): Promise<HistoryPoint[]> {
+  const payload = await requestJson(
+    `/api/servers/${encodeURIComponent(serverId)}/history?limit=${limit}`,
+    signal ? { signal } : {},
+  );
+  const root = asRecord(payload) ?? {};
+  const rawList = Array.isArray(root.history)
+    ? root.history
+    : Array.isArray(root.data)
+      ? root.data
+      : [];
+
+  return rawList
+    .map((entry): HistoryPoint | null => {
+      const rec = asRecord(entry);
+      if (!rec) return null;
+      const timestamp = asString(rec.timestamp) ?? asString(rec.created) ?? "";
+      return {
+        timestamp,
+        running: asBoolean(rec.running) ?? false,
+        cpu: asNumber(rec.cpu),
+        memoryUsage: asDisplayString(rec.mem),
+        memoryMb: asNumber(rec.mem_mb),
+        memoryPercent: asNumber(rec.mem_percent),
+        playersOnline: asNumber(rec.online),
+        playersMax: asNumber(rec.max),
+        players: asStringArray(rec.players),
+      };
+    })
+    .filter((item): item is HistoryPoint => item !== null);
+}
+
+export async function getServerLogs(
+  serverId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const payload = await requestJson(
+    `/api/servers/${encodeURIComponent(serverId)}/logs?file=false&colors=false&raw=false&html=false`,
+    signal ? { signal } : {},
+  );
+  const root = asRecord(payload) ?? {};
+  const rawLogs = Array.isArray(root.logs)
+    ? root.logs
+    : Array.isArray(root.data)
+      ? root.data
+      : [];
+  return rawLogs.filter((line): line is string => typeof line === "string");
+}
+
+export async function sendServerStdin(
+  serverId: string,
+  command: string,
+): Promise<StdinResult> {
+  const trimmed = command.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) {
+    throw new ApiError(
+      "Comando inválido: informe um comando em linha única.",
+      400,
+      "invalid_command",
+    );
+  }
+  const payload = await requestJson(
+    `/api/servers/${encodeURIComponent(serverId)}/stdin`,
+    {
+      method: "POST",
+      body: JSON.stringify({ command: trimmed }),
+    },
+  );
+  const rec = asRecord(payload) ?? {};
+  return {
+    ok: asString(rec.status)?.toLowerCase() === "ok" || true,
+    server_id: asString(rec.server_id) ?? serverId,
+    command: asString(rec.command) ?? trimmed,
   };
 }
 
@@ -413,9 +554,61 @@ export async function sendServerAction(
   );
   const rec = asRecord(payload) ?? {};
   return {
-    ok: asBoolean(rec.ok) ?? (asString(rec.status)?.toLowerCase() === "ok" || true),
+    ok:
+      asBoolean(rec.ok) ??
+      (asString(rec.status)?.toLowerCase() === "ok" || true),
     action,
     server_id: serverId,
     message: asString(rec.message) ?? asString(rec.detail) ?? undefined,
   };
+}
+
+export function parseConsoleWsMessage(raw: string): ConsoleWsMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const rec = asRecord(parsed);
+  if (!rec) return null;
+  const type = asString(rec.type);
+  if (!type) return null;
+
+  if (type === "pong") return { type: "pong" };
+  if (type === "connected") {
+    return { type: "connected", server_id: asString(rec.server_id) ?? "" };
+  }
+  if (type === "log") {
+    return {
+      type: "log",
+      server_id: asString(rec.server_id) ?? "",
+      line: typeof rec.line === "string" ? rec.line : "",
+    };
+  }
+  if (type === "stats") {
+    const statsObj = asRecord(rec.stats);
+    if (!statsObj) return null;
+    return {
+      type: "stats",
+      server_id: asString(rec.server_id) ?? "",
+      stats: normalizeServerMetrics(statsObj),
+    };
+  }
+  if (type === "event") {
+    return {
+      type: "event",
+      server_id: asString(rec.server_id) ?? "",
+      event: asString(rec.event) ?? "",
+      data: rec.data,
+    };
+  }
+  if (type === "error") {
+    return {
+      type: "error",
+      code: asString(rec.code) ?? undefined,
+      detail: asString(rec.detail) ?? undefined,
+    };
+  }
+  return null;
 }

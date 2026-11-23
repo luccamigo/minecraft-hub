@@ -5,20 +5,28 @@ import {
   Cpu,
   Globe,
   HardDrive,
+  LayoutDashboard,
   Loader2,
   Play,
   Power,
   RefreshCw,
   RotateCw,
   Server,
+  Terminal,
   Users,
 } from "lucide-react";
 import type {
+  ConsoleWsStatus,
+  HistoryPoint,
   ServerAction,
   ServerDetail,
   ServerSummary,
 } from "../api/types";
 import { ConfirmActionModal } from "./ConfirmActionModal";
+import { ConsoleView } from "./ConsoleView";
+import { HistoryChart } from "./HistoryChart";
+
+export type ServerTab = "dashboard" | "console";
 
 interface ServerPanelProps {
   selectedSummary: ServerSummary | null;
@@ -27,8 +35,21 @@ interface ServerPanelProps {
   error: string | null;
   actionBusy: ServerAction | null;
   feedback: { kind: "success" | "error"; text: string } | null;
+  history: HistoryPoint[];
+  historyLoading: boolean;
+  historyError: string | null;
+  logs: string[];
+  logsLoading: boolean;
+  logsError: string | null;
+  wsStatus: ConsoleWsStatus;
+  wsError: string | null;
+  commandBusy: boolean;
+  commandFeedback: { kind: "success" | "error"; text: string } | null;
   onRefresh: () => void;
   onExecuteAction: (action: ServerAction) => Promise<void>;
+  onReloadLogs: () => void;
+  onClearLogs: () => void;
+  onSendCommand: (command: string) => Promise<boolean>;
 }
 
 function statusBadge(detail: ServerDetail | null, summary: ServerSummary | null) {
@@ -77,6 +98,18 @@ function clampPercent(value: number | null): number {
   return Math.max(0, Math.min(100, value));
 }
 
+function formatMemoryValue(metrics: ServerDetail["metrics"] | undefined): string {
+  if (!metrics) return "—";
+  if (metrics.memoryUsage) return metrics.memoryUsage;
+  if (metrics.memoryMb !== null && metrics.memoryMb !== undefined) {
+    return `${metrics.memoryMb.toFixed(0)} MB`;
+  }
+  if (metrics.memoryPercent !== null && metrics.memoryPercent !== undefined) {
+    return `${metrics.memoryPercent.toFixed(1)}%`;
+  }
+  return "—";
+}
+
 export function ServerPanel({
   selectedSummary,
   detail,
@@ -84,9 +117,23 @@ export function ServerPanel({
   error,
   actionBusy,
   feedback,
+  history,
+  historyLoading,
+  historyError,
+  logs,
+  logsLoading,
+  logsError,
+  wsStatus,
+  wsError,
+  commandBusy,
+  commandFeedback,
   onRefresh,
   onExecuteAction,
+  onReloadLogs,
+  onClearLogs,
+  onSendCommand,
 }: ServerPanelProps) {
+  const [activeTab, setActiveTab] = useState<ServerTab>("dashboard");
   const [pendingAction, setPendingAction] = useState<
     Exclude<ServerAction, "start_server"> | null
   >(null);
@@ -138,15 +185,10 @@ export function ServerPanel({
                 {badge.label}
               </span>
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
               <span className="font-mono text-zinc-500">ID: {serverId}</span>
               {(detail?.type ?? selectedSummary.type) && (
                 <span>Tipo: {detail?.type ?? selectedSummary.type}</span>
-              )}
-              {(metrics?.version ?? selectedSummary.version) && (
-                <span>
-                  Versão: {metrics?.version ?? selectedSummary.version}
-                </span>
               )}
               {(metrics?.port ?? selectedSummary.server_port) !== null &&
                 (metrics?.port ?? selectedSummary.server_port) !== undefined && (
@@ -154,29 +196,15 @@ export function ServerPanel({
                     Porta: {metrics?.port ?? selectedSummary.server_port}
                   </span>
                 )}
-            </div>
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onRefresh}
-              disabled={loading}
-              aria-label="Atualizar métricas do servidor"
-              className="btn-press inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 text-sm font-medium text-zinc-200 hover:bg-white/[0.07] disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              <span>Atualizar</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={Boolean(actionBusy) || isRunning}
               onClick={() => void onExecuteAction("start_server")}
-              className="btn-press inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={actionBusy !== null || isRunning}
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "start_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -188,9 +216,9 @@ export function ServerPanel({
 
             <button
               type="button"
-              disabled={Boolean(actionBusy) || !isRunning}
               onClick={() => setPendingAction("restart_server")}
-              className="btn-press inline-flex h-11 items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 text-sm font-semibold text-amber-300 hover:bg-amber-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={actionBusy !== null || !isRunning}
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 text-sm font-medium text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "restart_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -202,9 +230,9 @@ export function ServerPanel({
 
             <button
               type="button"
-              disabled={Boolean(actionBusy) || !isRunning}
               onClick={() => setPendingAction("stop_server")}
-              className="btn-press inline-flex h-11 items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 text-sm font-semibold text-rose-300 hover:bg-rose-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={actionBusy !== null || !isRunning}
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "stop_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -213,13 +241,71 @@ export function ServerPanel({
               )}
               <span>Parar</span>
             </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              aria-label="Atualizar métricas do servidor"
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Atualizar</span>
+            </button>
           </div>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Visões do servidor"
+          className="mt-5 flex gap-2 border-t border-white/[0.06] pt-4"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="tab-dashboard"
+            aria-selected={activeTab === "dashboard"}
+            onClick={() => setActiveTab("dashboard")}
+            className={`btn-press inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+              activeTab === "dashboard"
+                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+            <span>Dashboard</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-console"
+            aria-selected={activeTab === "console"}
+            onClick={() => setActiveTab("console")}
+            className={`btn-press inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+              activeTab === "console"
+                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+            }`}
+          >
+            <Terminal className="h-4 w-4" aria-hidden="true" />
+            <span>Console ao vivo</span>
+            {wsStatus === "connected" && (
+              <span
+                className="h-2 w-2 rounded-full bg-emerald-400"
+                aria-label="WebSocket conectado"
+              />
+            )}
+          </button>
         </div>
 
         {feedback && (
           <div
             role={feedback.kind === "error" ? "alert" : "status"}
-            className={`mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm ${
+            className={`mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm ${
               feedback.kind === "error"
                 ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
                 : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
@@ -237,7 +323,7 @@ export function ServerPanel({
         {error && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-3 text-sm text-rose-200"
+            className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
             <span>{error}</span>
@@ -245,111 +331,150 @@ export function ServerPanel({
         )}
       </section>
 
-      {loading && !detail ? (
-        <div className="flex items-center gap-2.5 rounded-2xl border border-white/[0.07] bg-[#10131a] p-6 text-sm text-zinc-400">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>Carregando métricas reais do servidor...</span>
-        </div>
+      {activeTab === "dashboard" ? (
+        <>
+          {!loading && detail && !isRunning && (
+            <div
+              role="status"
+              className="rounded-xl border border-zinc-700/80 bg-zinc-900/70 px-4 py-3 text-xs text-zinc-300"
+            >
+              Servidor offline no momento. Use <strong>Iniciar</strong> para
+              subir o processo e coletar telemetria em tempo real.
+            </div>
+          )}
+
+          {loading && !detail ? (
+            <section
+              aria-label="Carregando métricas"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="h-32 animate-pulse rounded-2xl border border-white/[0.06] bg-[#10131a]"
+                />
+              ))}
+            </section>
+          ) : (
+            <section
+              aria-label="Métricas em tempo real"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
+                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  <span>CPU</span>
+                  <Cpu className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                </div>
+                <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
+                  {metrics?.cpu !== null && metrics?.cpu !== undefined
+                    ? `${metrics.cpu.toFixed(1)}%`
+                    : "—"}
+                </div>
+                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div
+                    className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
+                    style={{ width: `${clampPercent(metrics?.cpu ?? null)}%` }}
+                  />
+                </div>
+              </article>
+
+              <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
+                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  <span>Memória RAM</span>
+                  <HardDrive className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                </div>
+                <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
+                  {formatMemoryValue(metrics)}
+                </div>
+                <div className="mt-1 text-xs text-zinc-500 tabular-nums">
+                  {metrics?.memoryPercent !== null &&
+                  metrics?.memoryPercent !== undefined
+                    ? `${metrics.memoryPercent.toFixed(1)}% em uso`
+                    : "Sem leitura de percentual"}
+                </div>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-[width] duration-200"
+                    style={{
+                      width: `${clampPercent(metrics?.memoryPercent ?? null)}%`,
+                    }}
+                  />
+                </div>
+              </article>
+
+              <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
+                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  <span>Jogadores</span>
+                  <Users className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                </div>
+                <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
+                  {metrics?.playersOnline !== null &&
+                  metrics?.playersOnline !== undefined
+                    ? `${metrics.playersOnline}${
+                        metrics.playersMax !== null &&
+                        metrics.playersMax !== undefined
+                          ? ` / ${metrics.playersMax}`
+                          : ""
+                      }`
+                    : "—"}
+                </div>
+                <div className="mt-2 truncate text-xs text-zinc-500">
+                  {metrics?.players && metrics.players.length > 0
+                    ? metrics.players.join(", ")
+                    : "Nenhum jogador listado"}
+                </div>
+              </article>
+
+              <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
+                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  <span>Ambiente</span>
+                  <Globe className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                </div>
+                <dl className="mt-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-zinc-500">Mundo</dt>
+                    <dd className="truncate font-medium text-zinc-200">
+                      {metrics?.worldName ?? "—"}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-zinc-500">Versão</dt>
+                    <dd className="truncate font-medium text-zinc-200">
+                      {metrics?.version ?? "—"}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-zinc-500">Iniciado</dt>
+                    <dd className="truncate tabular-nums font-medium text-zinc-200">
+                      {metrics?.uptime ?? "—"}
+                    </dd>
+                  </div>
+                </dl>
+              </article>
+            </section>
+          )}
+
+          <HistoryChart
+            history={history}
+            loading={historyLoading}
+            error={historyError}
+          />
+        </>
       ) : (
-        <section
-          aria-label="Métricas do servidor"
-          className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
-        >
-          <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-            <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
-              <span>CPU</span>
-              <Cpu className="h-4 w-4 text-zinc-500" aria-hidden="true" />
-            </div>
-            <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
-              {metrics?.cpu !== null && metrics?.cpu !== undefined
-                ? `${metrics.cpu.toFixed(1)}%`
-                : "—"}
-            </div>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-              <div
-                className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
-                style={{ width: `${clampPercent(metrics?.cpu ?? null)}%` }}
-              />
-            </div>
-          </article>
-
-          <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-            <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
-              <span>Memória RAM</span>
-              <HardDrive className="h-4 w-4 text-zinc-500" aria-hidden="true" />
-            </div>
-            <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
-              {metrics?.memoryUsage ??
-                (metrics?.memoryPercent !== null &&
-                metrics?.memoryPercent !== undefined
-                  ? `${metrics.memoryPercent.toFixed(1)}%`
-                  : "—")}
-            </div>
-            <div className="mt-1 text-xs text-zinc-500 tabular-nums">
-              {metrics?.memoryPercent !== null &&
-              metrics?.memoryPercent !== undefined
-                ? `${metrics.memoryPercent.toFixed(1)}% em uso`
-                : "Sem leitura de percentual"}
-            </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-              <div
-                className="h-full rounded-full bg-sky-400 transition-[width] duration-200"
-                style={{
-                  width: `${clampPercent(metrics?.memoryPercent ?? null)}%`,
-                }}
-              />
-            </div>
-          </article>
-
-          <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-            <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
-              <span>Jogadores</span>
-              <Users className="h-4 w-4 text-zinc-500" aria-hidden="true" />
-            </div>
-            <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
-              {metrics?.playersOnline !== null &&
-              metrics?.playersOnline !== undefined
-                ? `${metrics.playersOnline}${
-                    metrics.playersMax !== null && metrics.playersMax !== undefined
-                      ? ` / ${metrics.playersMax}`
-                      : ""
-                  }`
-                : "—"}
-            </div>
-            <div className="mt-2 truncate text-xs text-zinc-500">
-              {metrics?.players && metrics.players.length > 0
-                ? metrics.players.join(", ")
-                : "Nenhum jogador listado"}
-            </div>
-          </article>
-
-          <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-            <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
-              <span>Ambiente</span>
-              <Globe className="h-4 w-4 text-zinc-500" aria-hidden="true" />
-            </div>
-            <dl className="mt-3 space-y-1.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-zinc-500">Mundo</dt>
-                <dd className="truncate font-medium text-zinc-200">
-                  {metrics?.worldName ?? "—"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-zinc-500">Versão</dt>
-                <dd className="truncate font-medium text-zinc-200">
-                  {metrics?.version ?? "—"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-zinc-500">Iniciado</dt>
-                <dd className="truncate tabular-nums font-medium text-zinc-200">
-                  {metrics?.uptime ?? "—"}
-                </dd>
-              </div>
-            </dl>
-          </article>
-        </section>
+        <ConsoleView
+          serverName={serverName}
+          isRunning={isRunning}
+          logs={logs}
+          logsLoading={logsLoading}
+          logsError={logsError}
+          wsStatus={wsStatus}
+          wsError={wsError}
+          commandBusy={commandBusy}
+          commandFeedback={commandFeedback}
+          onReloadLogs={onReloadLogs}
+          onClearLogs={onClearLogs}
+          onSendCommand={onSendCommand}
+        />
       )}
 
       <ConfirmActionModal

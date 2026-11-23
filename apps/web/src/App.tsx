@@ -5,13 +5,21 @@ import {
   getHealth,
   getMe,
   getServer,
+  getServerHistory,
+  getServerLogs,
+  getServerStats,
   isAbortError,
   listServers,
   logout,
+  parseConsoleWsMessage,
+  resolveWsUrl,
   sendServerAction,
+  sendServerStdin,
 } from "./api/client";
 import type {
+  ConsoleWsStatus,
   HealthStatus,
+  HistoryPoint,
   ServerAction,
   ServerDetail,
   ServerSummary,
@@ -27,6 +35,8 @@ const ACTION_LABELS: Record<ServerAction, string> = {
   stop_server: "Comando de parada enviado.",
   restart_server: "Comando de reinicialização enviado.",
 };
+
+const MAX_LOG_LINES = 1000;
 
 export function App() {
   const [sessionState, setSessionState] = useState<
@@ -47,6 +57,23 @@ export function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const [logs, setLogs] = useState<string[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+
+  const [wsStatus, setWsStatus] = useState<ConsoleWsStatus>("disconnected");
+  const [wsError, setWsError] = useState<string | null>(null);
+
+  const [commandBusy, setCommandBusy] = useState(false);
+  const [commandFeedback, setCommandFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
   const [actionBusy, setActionBusy] = useState<ServerAction | null>(null);
   const [feedback, setFeedback] = useState<{
     kind: "success" | "error";
@@ -57,6 +84,32 @@ export function App() {
 
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailReqSeqRef = useRef(0);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsReconnectTimerRef = useRef<number | null>(null);
+  const wsPingTimerRef = useRef<number | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedServerId;
+
+  const closeConsoleWs = useCallback(() => {
+    if (wsReconnectTimerRef.current !== null) {
+      window.clearTimeout(wsReconnectTimerRef.current);
+      wsReconnectTimerRef.current = null;
+    }
+    if (wsPingTimerRef.current !== null) {
+      window.clearInterval(wsPingTimerRef.current);
+      wsPingTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      const sock = wsRef.current;
+      wsRef.current = null;
+      try {
+        sock.close(1000, "closed");
+      } catch {
+        // ignore close errors
+      }
+    }
+    setWsStatus("disconnected");
+  }, []);
 
   const cancelPendingDetail = useCallback(() => {
     detailReqSeqRef.current += 1;
@@ -65,6 +118,13 @@ export function App() {
       detailAbortRef.current = null;
     }
   }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    closeConsoleWs();
+    cancelPendingDetail();
+    setUser(null);
+    setSessionState("unauthenticated");
+  }, [closeConsoleWs, cancelPendingDetail]);
 
   const loadHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -96,9 +156,7 @@ export function App() {
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        cancelPendingDetail();
-        setUser(null);
-        setSessionState("unauthenticated");
+        handleUnauthorized();
         return;
       }
       setServers([]);
@@ -112,58 +170,159 @@ export function App() {
     } finally {
       setServersLoading(false);
     }
-  }, [cancelPendingDetail]);
+  }, [handleUnauthorized]);
 
-  const loadServerDetail = useCallback(async (serverId: string) => {
-    if (detailAbortRef.current) {
-      detailAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    detailAbortRef.current = controller;
-    const seq = ++detailReqSeqRef.current;
+  const loadServerDetail = useCallback(
+    async (serverId: string) => {
+      if (detailAbortRef.current) {
+        detailAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      const seq = ++detailReqSeqRef.current;
 
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      const detail = await getServer(serverId, controller.signal);
+      setDetailLoading(true);
+      setDetailError(null);
+      setHistoryLoading(true);
+      setHistoryError(null);
+      setLogsLoading(true);
+      setLogsError(null);
+
+      try {
+        const detail = await getServer(serverId, controller.signal);
+        if (controller.signal.aborted || seq !== detailReqSeqRef.current) {
+          return;
+        }
+        setServerDetail(detail);
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          controller.signal.aborted ||
+          seq !== detailReqSeqRef.current
+        ) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setServerDetail(null);
+        setDetailError(
+          err instanceof Error
+            ? err.message
+            : "Não foi possível carregar os detalhes do servidor.",
+        );
+      } finally {
+        if (seq === detailReqSeqRef.current) {
+          setDetailLoading(false);
+        }
+      }
+
+      // Carrega histórico e logs em paralelo sem bloquear o detalhe principal
+      const [histRes, logsRes] = await Promise.allSettled([
+        getServerHistory(serverId, 120, controller.signal),
+        getServerLogs(serverId, controller.signal),
+      ]);
+
       if (controller.signal.aborted || seq !== detailReqSeqRef.current) {
         return;
       }
-      setServerDetail(detail);
+
+      if (histRes.status === "fulfilled") {
+        setHistory(histRes.value);
+        setHistoryError(null);
+      } else if (!isAbortError(histRes.reason)) {
+        if (histRes.reason instanceof ApiError && histRes.reason.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setHistory([]);
+        setHistoryError(
+          histRes.reason instanceof Error
+            ? histRes.reason.message
+            : "Não foi possível carregar o histórico.",
+        );
+      }
+      setHistoryLoading(false);
+
+      if (logsRes.status === "fulfilled") {
+        setLogs(logsRes.value.slice(-MAX_LOG_LINES));
+        setLogsError(null);
+      } else if (!isAbortError(logsRes.reason)) {
+        if (logsRes.reason instanceof ApiError && logsRes.reason.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setLogs([]);
+        setLogsError(
+          logsRes.reason instanceof Error
+            ? logsRes.reason.message
+            : "Não foi possível carregar os logs recentes.",
+        );
+      }
+      setLogsLoading(false);
+
+      if (detailAbortRef.current === controller) {
+        detailAbortRef.current = null;
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  const reloadLogs = useCallback(async () => {
+    const id = selectedIdRef.current;
+    if (!id) return;
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const fresh = await getServerLogs(id);
+      if (selectedIdRef.current !== id) return;
+      setLogs(fresh.slice(-MAX_LOG_LINES));
     } catch (err) {
-      if (
-        isAbortError(err) ||
-        controller.signal.aborted ||
-        seq !== detailReqSeqRef.current
-      ) {
-        return;
-      }
       if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
-        setSessionState("unauthenticated");
+        handleUnauthorized();
         return;
       }
-      setServerDetail(null);
-      setDetailError(
-        err instanceof Error
-          ? err.message
-          : "Não foi possível carregar os detalhes do servidor.",
+      setLogsError(
+        err instanceof Error ? err.message : "Erro ao recarregar logs.",
       );
     } finally {
-      if (seq === detailReqSeqRef.current) {
-        if (detailAbortRef.current === controller) {
-          detailAbortRef.current = null;
-        }
-        setDetailLoading(false);
+      if (selectedIdRef.current === id) {
+        setLogsLoading(false);
       }
     }
-  }, []);
+  }, [handleUnauthorized]);
+
+  const refreshLiveStats = useCallback(
+    async (serverId: string) => {
+      try {
+        const stats = await getServerStats(serverId);
+        if (selectedIdRef.current !== serverId) return;
+        setServerDetail((prev) =>
+          prev && prev.server_id === serverId
+            ? { ...prev, running: stats.running, status: stats.status, metrics: stats }
+            : prev,
+        );
+        setServers((prev) =>
+          prev.map((s) =>
+            s.server_id === serverId
+              ? { ...s, running: stats.running, status: stats.status }
+              : s,
+          ),
+        );
+      } catch {
+        // Atualização oportunista; erros são tratados no carregamento principal.
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     return () => {
+      closeConsoleWs();
       cancelPendingDetail();
     };
-  }, [cancelPendingDetail]);
+  }, [closeConsoleWs, cancelPendingDetail]);
 
   useEffect(() => {
     let active = true;
@@ -194,15 +353,186 @@ export function App() {
 
   useEffect(() => {
     if (sessionState !== "authenticated" || !selectedServerId) {
+      closeConsoleWs();
       cancelPendingDetail();
       setServerDetail(null);
       setDetailError(null);
+      setHistory([]);
+      setLogs([]);
+      setWsError(null);
+      setCommandFeedback(null);
       return;
     }
+
     setFeedback(null);
+    setCommandFeedback(null);
     setServerDetail(null);
+    setHistory([]);
+    setLogs([]);
+    setWsError(null);
     void loadServerDetail(selectedServerId);
-  }, [sessionState, selectedServerId, loadServerDetail, cancelPendingDetail]);
+
+    // WebSocket ao vivo por servidor selecionado (fecha o anterior ao trocar)
+    let cancelled = false;
+    let attempt = 0;
+
+    function connect() {
+      if (cancelled || typeof WebSocket === "undefined") return;
+      closeConsoleWs();
+      setWsStatus(attempt > 0 ? "reconnecting" : "connecting");
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(
+          resolveWsUrl(
+            `/api/ws/servers/${encodeURIComponent(selectedServerId as string)}/console`,
+          ),
+        );
+      } catch {
+        setWsStatus("error");
+        setWsError("Não foi possível abrir o WebSocket do console.");
+        return;
+      }
+
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled || wsRef.current !== ws) {
+          ws.close(1000, "stale");
+          return;
+        }
+        attempt = 0;
+        setWsStatus("connected");
+        setWsError(null);
+        wsPingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: "ping" }));
+            } catch {
+              // ignore ping errors
+            }
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (event) => {
+        if (cancelled || wsRef.current !== ws) return;
+        if (typeof event.data !== "string") return;
+        const msg = parseConsoleWsMessage(event.data);
+        if (!msg) return;
+
+        if (msg.type === "connected") {
+          setWsStatus("connected");
+          setWsError(null);
+          return;
+        }
+        if (msg.type === "log") {
+          if (msg.server_id && msg.server_id !== selectedServerId) return;
+          setLogs((prev) => {
+            const next = [...prev, msg.line];
+            return next.length > MAX_LOG_LINES
+              ? next.slice(-MAX_LOG_LINES)
+              : next;
+          });
+          return;
+        }
+        if (msg.type === "stats") {
+          if (msg.server_id && msg.server_id !== selectedServerId) return;
+          const st = msg.stats;
+          setServerDetail((prev) =>
+            prev && prev.server_id === selectedServerId
+              ? { ...prev, running: st.running, status: st.status, metrics: st }
+              : prev,
+          );
+          setServers((prev) =>
+            prev.map((s) =>
+              s.server_id === selectedServerId
+                ? { ...s, running: st.running, status: st.status }
+                : s,
+            ),
+          );
+          setHistory((prev) => {
+            const point: HistoryPoint = {
+              timestamp: new Date().toISOString(),
+              running: st.running,
+              cpu: st.cpu,
+              memoryUsage: st.memoryUsage,
+              memoryMb: st.memoryMb,
+              memoryPercent: st.memoryPercent,
+              playersOnline: st.playersOnline,
+              playersMax: st.playersMax,
+              players: st.players,
+            };
+            const next = [...prev, point];
+            return next.length > 120 ? next.slice(-120) : next;
+          });
+          return;
+        }
+        if (msg.type === "event") {
+          if (msg.server_id && msg.server_id !== selectedServerId) return;
+          if (
+            msg.event === "update_button_status" ||
+            msg.event === "send_start_reload"
+          ) {
+            void refreshLiveStats(selectedServerId as string);
+            void loadServers();
+          }
+          return;
+        }
+        if (msg.type === "error") {
+          setWsStatus("error");
+          setWsError(
+            msg.detail ??
+              "Stream ao vivo indisponível no Crafty Controller.",
+          );
+        }
+      };
+
+      ws.onerror = () => {
+        if (cancelled || wsRef.current !== ws) return;
+        setWsStatus("error");
+      };
+
+      ws.onclose = (ev) => {
+        if (wsPingTimerRef.current !== null) {
+          window.clearInterval(wsPingTimerRef.current);
+          wsPingTimerRef.current = null;
+        }
+        if (cancelled || wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (ev.code === 4001) {
+          handleUnauthorized();
+          return;
+        }
+        if (ev.code === 1000) {
+          setWsStatus("disconnected");
+          return;
+        }
+        attempt += 1;
+        setWsStatus("reconnecting");
+        const delay = Math.min(10000, 1500 * attempt);
+        wsReconnectTimerRef.current = window.setTimeout(() => {
+          connect();
+        }, delay);
+      };
+    }
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      closeConsoleWs();
+    };
+  }, [
+    sessionState,
+    selectedServerId,
+    loadServerDetail,
+    cancelPendingDetail,
+    closeConsoleWs,
+    handleUnauthorized,
+    refreshLiveStats,
+    loadServers,
+  ]);
 
   async function handleLoginSuccess(session: UserSession) {
     setUser(session);
@@ -213,6 +543,7 @@ export function App() {
 
   async function handleLogout() {
     setLoggingOut(true);
+    closeConsoleWs();
     cancelPendingDetail();
     try {
       await logout();
@@ -224,7 +555,10 @@ export function App() {
       setServers([]);
       setSelectedServerId(null);
       setServerDetail(null);
+      setHistory([]);
+      setLogs([]);
       setFeedback(null);
+      setCommandFeedback(null);
       setSessionState("unauthenticated");
     }
   }
@@ -247,12 +581,10 @@ export function App() {
         kind: "success",
         text: result.message ?? ACTION_LABELS[action],
       });
-      await Promise.all([loadServerDetail(selectedServerId), loadServers()]);
+      await Promise.all([loadServers(), loadServerDetail(selectedServerId)]);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        cancelPendingDetail();
-        setUser(null);
-        setSessionState("unauthenticated");
+        handleUnauthorized();
         return;
       }
       setFeedback({
@@ -260,10 +592,46 @@ export function App() {
         text:
           err instanceof Error
             ? err.message
-            : "Falha ao executar ação no servidor.",
+            : "Não foi possível enviar a ação ao servidor.",
       });
     } finally {
       setActionBusy(null);
+    }
+  }
+
+  async function handleSendCommand(command: string): Promise<boolean> {
+    if (!selectedServerId) return false;
+    setCommandBusy(true);
+    setCommandFeedback(null);
+    try {
+      await sendServerStdin(selectedServerId, command);
+      setCommandFeedback({
+        kind: "success",
+        text: `Comando enviado: ${command}`,
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return false;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        setCommandFeedback({
+          kind: "error",
+          text: err.message || "O servidor está parado e não aceita comandos.",
+        });
+        return false;
+      }
+      setCommandFeedback({
+        kind: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Não foi possível enviar o comando ao servidor.",
+      });
+      return false;
+    } finally {
+      setCommandBusy(false);
     }
   }
 
@@ -272,7 +640,7 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-[#090b0f] text-zinc-400">
         <div className="flex items-center gap-2.5 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-emerald-400" aria-hidden="true" />
-          <span>Verificando sessão...</span>
+          <span>Verificando sessão…</span>
         </div>
       </div>
     );
@@ -292,37 +660,37 @@ export function App() {
   const selectedSummary =
     servers.find((item) => item.server_id === selectedServerId) ?? null;
   const craftyDown =
-    Boolean(healthError) || (health !== null && !health.craftyConnected);
+    !healthLoading && (Boolean(healthError) || health?.craftyConnected === false);
 
   return (
     <div className="flex min-h-screen bg-[#090b0f] text-zinc-100">
       <Sidebar
-        user={user}
         servers={servers}
         selectedServerId={selectedServerId}
         loading={serversLoading}
         error={serversError}
+        user={user}
         mobileOpen={mobileMenuOpen}
         loggingOut={loggingOut}
         onSelectServer={setSelectedServerId}
+        onCloseMobile={() => setMobileMenuOpen(false)}
         onRefresh={() => void handleRefreshAll()}
         onLogout={() => void handleLogout()}
-        onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#090b0f]/90 px-4 backdrop-blur-md sm:px-6">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#090b0f]/90 px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Abrir lista de servidores"
-              className="btn-press inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] lg:hidden"
+              aria-label="Abrir menu de servidores"
+              className="btn-press inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] lg:hidden"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              <div className="text-xs font-medium uppercase tracking-wider text-zinc-500">
                 Servidor ativo
               </div>
               <div className="truncate text-sm font-semibold text-zinc-100">
@@ -419,6 +787,16 @@ export function App() {
                 error={detailError}
                 actionBusy={actionBusy}
                 feedback={feedback}
+                history={history}
+                historyLoading={historyLoading}
+                historyError={historyError}
+                logs={logs}
+                logsLoading={logsLoading}
+                logsError={logsError}
+                wsStatus={wsStatus}
+                wsError={wsError}
+                commandBusy={commandBusy}
+                commandFeedback={commandFeedback}
                 onRefresh={() => {
                   if (selectedServerId) {
                     void loadServerDetail(selectedServerId);
@@ -426,6 +804,9 @@ export function App() {
                   }
                 }}
                 onExecuteAction={handleExecuteAction}
+                onReloadLogs={() => void reloadLogs()}
+                onClearLogs={() => setLogs([])}
+                onSendCommand={handleSendCommand}
               />
             )}
           </div>

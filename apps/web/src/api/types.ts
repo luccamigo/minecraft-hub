@@ -30,11 +30,13 @@ export interface ServerMetrics {
   cpu: number | null;
   memoryPercent: number | null;
   memoryUsage: string | null;
+  memoryMb: number | null;
   playersOnline: number | null;
   playersMax: number | null;
   players: string[];
   version: string | null;
   worldName: string | null;
+  worldSize: string | null;
   uptime: string | null;
   port: number | null;
   updating: boolean;
@@ -46,6 +48,18 @@ export interface ServerDetail extends ServerSummary {
   metrics: ServerMetrics;
 }
 
+export interface HistoryPoint {
+  timestamp: string;
+  running: boolean;
+  cpu: number | null;
+  memoryUsage: string | null;
+  memoryMb: number | null;
+  memoryPercent: number | null;
+  playersOnline: number | null;
+  playersMax: number | null;
+  players: string[];
+}
+
 export type ServerAction = "start_server" | "stop_server" | "restart_server";
 
 export interface ActionResult {
@@ -54,3 +68,29 @@ export interface ActionResult {
   server_id: string;
   message?: string;
 }
+
+export interface StdinResult {
+  ok: boolean;
+  server_id: string;
+  command: string;
+}
+
+export type ConsoleWsStatus =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export type ConsoleWsMessage =
+  | { type: "connected"; server_id: string }
+  | { type: "log"; server_id: string; line: string }
+  | { type: "stats"; server_id: string; stats: ServerMetrics }
+  | {
+      type: "event";
+      server_id: string;
+      event: string;
+      data?: unknown;
+    }
+  | { type: "pong" }
+  | { type: "error"; code?: string; detail?: string };
