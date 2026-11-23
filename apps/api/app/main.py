@@ -4,21 +4,31 @@ import ssl
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import websockets
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, load_settings
-from app.crafty_client import CraftyClient, CraftyError, normalize_stats
+from app.crafty_client import (
+    CraftyClient,
+    CraftyError,
+    normalize_relative_path,
+    normalize_stats,
+    sanitize_log_line,
+    validate_entry_name,
+)
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
 
 SESSION_COOKIE = "mchub_session"
 CSRF_HEADER_NAME = "X-Requested-With"
 CSRF_HEADER_VALUE = "MinecraftHub"
 ALLOWED_ACTIONS = frozenset({"start_server", "stop_server", "restart_server"})
+MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
 
 WsConnector = Callable[[str, dict[str, str], ssl.SSLContext | None], Any]
 
@@ -30,6 +40,41 @@ class LoginRequest(BaseModel):
 
 class StdinRequest(BaseModel):
     command: str = Field(min_length=1, max_length=2048)
+
+
+class FileSaveRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    content: str
+    modified_epoch: float | None = None
+    overwrite: bool = True
+
+
+class FileCreateRequest(BaseModel):
+    parent: str = Field(default="", max_length=1024)
+    name: str = Field(min_length=1, max_length=255)
+    is_dir: bool = False
+
+
+class FileRenameRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    new_name: str = Field(min_length=1, max_length=255)
+
+
+class ServerConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    server_name: str | None = Field(default=None, min_length=2, max_length=128)
+    execution_command: str | None = Field(default=None, min_length=1, max_length=2048)
+    executable: str | None = Field(default=None, min_length=1, max_length=512)
+    log_path: str | None = Field(default=None, min_length=1, max_length=512)
+    stop_command: str | None = Field(default=None, min_length=1, max_length=256)
+    auto_start: bool | None = None
+    auto_start_delay: int | None = Field(default=None, ge=0, le=3600)
+    crash_detection: bool | None = None
+    shutdown_timeout: int | None = Field(default=None, ge=1, le=600)
+    server_port: int | None = Field(default=None, ge=1, le=65535)
+    count_players: bool | None = None
+    show_status: bool | None = None
 
 
 @asynccontextmanager
@@ -74,10 +119,10 @@ def _translate_crafty_ws_message(raw_message: str, server_id: str) -> dict[str, 
 
     if event_name == "vterm_new_line":
         if isinstance(data, dict):
-            line = data.get("line", "")
+            line = sanitize_log_line(data.get("line", ""))
         else:
-            line = "" if data is None else str(data)
-        return {"type": "log", "server_id": server_id, "line": str(line)}
+            line = sanitize_log_line(data)
+        return {"type": "log", "server_id": server_id, "line": line}
 
     if event_name == "update_server_details":
         stats = normalize_stats(data if isinstance(data, dict) else {}, server_id=server_id)
@@ -87,6 +132,24 @@ def _translate_crafty_ws_message(raw_message: str, server_id: str) -> dict[str, 
         return {"type": "event", "server_id": server_id, "event": event_name, "data": data}
 
     return None
+
+
+def _raise_file_error(exc: CraftyError, default_msg: str) -> None:
+    if exc.status_code == 403:
+        msg = exc.detail if exc.code == "PATH_TRAVERSAL" else "Sem permissão para gerenciar arquivos deste servidor."
+    elif exc.status_code == 400 and exc.code in ("INVALID_PATH", "INVALID_NAME", "NOT_A_FILE"):
+        msg = exc.detail
+    elif exc.status_code == 409 and exc.code == "FILE_EXISTS":
+        msg = "Já existe um item com esse nome."
+    elif exc.status_code == 409:
+        msg = "O arquivo foi modificado por outro processo. Recarregue antes de salvar."
+    elif exc.status_code == 404:
+        msg = "Arquivo ou diretório não encontrado."
+    elif exc.status_code == 413:
+        msg = exc.detail
+    else:
+        msg = default_msg
+    raise HTTPException(status_code=exc.status_code, detail=msg) from exc
 
 
 def create_app(
@@ -105,12 +168,12 @@ def create_app(
     allowed_origins = set(cfg.cors_origins)
     active_ws_by_session: dict[str, set[WebSocket]] = {}
 
-    app = FastAPI(title="Minecraft Hub BFF", version="0.2.0")
+    app = FastAPI(title="Minecraft Hub BFF", version="0.3.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", CSRF_HEADER_NAME],
     )
 
@@ -233,6 +296,23 @@ def create_app(
             raise HTTPException(status_code=exc.status_code, detail="Não foi possível carregar o servidor.") from exc
         return {"status": "ok", **detail}
 
+    @app.patch("/api/servers/{server_id}/config", dependencies=[Depends(verify_csrf)])
+    async def update_server_config(
+        server_id: str,
+        payload: ServerConfigUpdate,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        updates = payload.model_dump(exclude_none=True)
+        if not updates:
+            raise HTTPException(status_code=400, detail="Nenhum campo de configuração informado.")
+        try:
+            await crafty.update_server_config(session.crafty_token, sid, updates)
+        except CraftyError as exc:
+            msg = "Sem permissão para alterar configurações deste servidor." if exc.status_code == 403 else "Não foi possível atualizar as configurações do servidor."
+            raise HTTPException(status_code=exc.status_code, detail=msg) from exc
+        return {"status": "ok", "server_id": sid, "updated": sorted(updates.keys())}
+
     @app.get("/api/servers/{server_id}/stats")
     async def get_server_stats(server_id: str, session: SessionRecord = Depends(require_session)) -> dict:
         sid = validate_server_id(server_id)
@@ -282,6 +362,174 @@ def create_app(
             msg = "Sem permissão para visualizar os logs deste servidor." if exc.status_code == 403 else "Não foi possível carregar os logs do servidor."
             raise HTTPException(status_code=exc.status_code, detail=msg) from exc
         return {"status": "ok", "server_id": sid, "logs": logs}
+
+    @app.get("/api/servers/{server_id}/files")
+    async def list_server_files(
+        server_id: str,
+        path: str = Query(default="", max_length=1024),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_path = normalize_relative_path(path, allow_empty=True)
+            entries = await crafty.list_files(session.crafty_token, sid, rel_path)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível listar os arquivos do servidor.")
+        return {"status": "ok", "server_id": sid, "path": rel_path, "entries": entries}
+
+    @app.get("/api/servers/{server_id}/files/content")
+    async def read_server_file(
+        server_id: str,
+        path: str = Query(..., min_length=1, max_length=1024),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_path = normalize_relative_path(path, allow_empty=False)
+            await crafty.ensure_exists(session.crafty_token, sid, rel_path)
+            result = await crafty.read_file(session.crafty_token, sid, rel_path)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível ler o arquivo solicitado.")
+        if len(result["content"].encode("utf-8")) > MAX_TEXT_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para visualização (2 MB).")
+        return {
+            "status": "ok",
+            "server_id": sid,
+            "path": rel_path,
+            "content": result["content"],
+            "attributes": result["attributes"],
+        }
+
+    @app.put("/api/servers/{server_id}/files/content", dependencies=[Depends(verify_csrf)])
+    async def save_server_file(
+        server_id: str,
+        payload: FileSaveRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        if len(payload.content.encode("utf-8")) > MAX_TEXT_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para edição (2 MB).")
+        try:
+            rel_path = normalize_relative_path(payload.path, allow_empty=False)
+            attrs = await crafty.save_file(
+                session.crafty_token,
+                sid,
+                rel_path,
+                payload.content,
+                modified_epoch=payload.modified_epoch,
+                overwrite=payload.overwrite,
+            )
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível salvar o arquivo.")
+        return {"status": "ok", "server_id": sid, "path": rel_path, "attributes": attrs}
+
+    @app.post("/api/servers/{server_id}/files/create", dependencies=[Depends(verify_csrf)])
+    async def create_server_file(
+        server_id: str,
+        payload: FileCreateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_parent = normalize_relative_path(payload.parent, allow_empty=True)
+            clean_name = validate_entry_name(payload.name)
+            await crafty.create_file_entry(session.crafty_token, sid, rel_parent, clean_name, is_dir=payload.is_dir)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível criar o arquivo ou diretório.")
+        created_path = f"{rel_parent}/{clean_name}" if rel_parent else clean_name
+        return {"status": "ok", "server_id": sid, "path": created_path, "is_dir": payload.is_dir}
+
+    @app.patch("/api/servers/{server_id}/files/rename", dependencies=[Depends(verify_csrf)])
+    async def rename_server_file(
+        server_id: str,
+        payload: FileRenameRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_path = normalize_relative_path(payload.path, allow_empty=False)
+            clean_new = validate_entry_name(payload.new_name)
+            await crafty.ensure_exists(session.crafty_token, sid, rel_path)
+            await crafty.rename_file_entry(session.crafty_token, sid, rel_path, clean_new)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível renomear o arquivo ou diretório.")
+        parent = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+        new_path = f"{parent}/{clean_new}" if parent else clean_new
+        return {"status": "ok", "server_id": sid, "path": rel_path, "new_path": new_path}
+
+    @app.delete("/api/servers/{server_id}/files", dependencies=[Depends(verify_csrf)])
+    async def delete_server_file(
+        server_id: str,
+        path: str = Query(..., min_length=1, max_length=1024),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_path = normalize_relative_path(path, allow_empty=False)
+            await crafty.ensure_exists(session.crafty_token, sid, rel_path)
+            await crafty.delete_file_entry(session.crafty_token, sid, rel_path)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível excluir o arquivo ou diretório.")
+        return {"status": "ok", "server_id": sid, "path": rel_path}
+
+    @app.get("/api/servers/{server_id}/files/download")
+    async def download_server_file(
+        server_id: str,
+        path: str = Query(..., min_length=1, max_length=1024),
+        session: SessionRecord = Depends(require_session),
+    ) -> Response:
+        sid = validate_server_id(server_id)
+        try:
+            rel_path = normalize_relative_path(path, allow_empty=False)
+            data, content_type = await crafty.download_file(
+                session.crafty_token,
+                sid,
+                rel_path,
+                max_bytes=MAX_DOWNLOAD_BYTES,
+            )
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível baixar o arquivo solicitado.")
+        filename = rel_path.rsplit("/", 1)[-1]
+        ascii_name = filename.encode("ascii", "replace").decode("ascii").replace('"', "_").replace("?", "_")
+        return Response(
+            content=data,
+            media_type=content_type or "application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/api/servers/{server_id}/files/upload", dependencies=[Depends(verify_csrf)])
+    async def upload_server_file(
+        server_id: str,
+        request: Request,
+        filename: str = Query(..., min_length=1, max_length=255),
+        path: str = Query(default="", max_length=1024),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            rel_dir = normalize_relative_path(path, allow_empty=True)
+            clean_name = validate_entry_name(filename)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Caminho ou nome de arquivo inválido.")
+
+        content_length_hdr = request.headers.get("content-length")
+        if content_length_hdr and content_length_hdr.isdigit() and int(content_length_hdr) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para upload (25 MB).")
+
+        data = await request.body()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para upload (25 MB).")
+
+        try:
+            await crafty.upload_file(session.crafty_token, sid, rel_dir, clean_name, data)
+        except CraftyError as exc:
+            _raise_file_error(exc, "Não foi possível enviar o arquivo.")
+        uploaded_path = f"{rel_dir}/{clean_name}" if rel_dir else clean_name
+        return {"status": "ok", "server_id": sid, "path": uploaded_path, "size": len(data)}
 
     @app.post("/api/servers/{server_id}/action/{action}", dependencies=[Depends(verify_csrf)])
     async def server_action(

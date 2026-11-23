@@ -1,13 +1,17 @@
 import ast
+import html as html_lib
 import json
 import re
 import ssl
+import uuid
 from typing import Any
 from urllib.parse import quote
 import httpx
 
 _SENTINEL_STRINGS = frozenset({"false", "none", "null", ""})
 _MEM_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)\s*$")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _MEM_UNIT_TO_MB = {
     "": 1.0,
     "b": 1.0 / (1024.0 * 1024.0),
@@ -20,6 +24,54 @@ _MEM_UNIT_TO_MB = {
     "tb": 1024.0 * 1024.0,
     "tib": 1024.0 * 1024.0,
 }
+
+
+def sanitize_log_line(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    text = _HTML_TAG_RE.sub("", text)
+    return html_lib.unescape(text)
+
+
+def normalize_relative_path(raw_path: str, *, allow_empty: bool = False) -> str:
+    if raw_path is None:
+        raw_path = ""
+    if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in raw_path):
+        raise CraftyError(400, "INVALID_PATH", "Caminho contém caracteres de controle inválidos.")
+    if "\\" in raw_path:
+        raise CraftyError(403, "PATH_TRAVERSAL", "Barra invertida não é permitida em caminhos.")
+    if raw_path.startswith("/") or raw_path.startswith("~") or _WINDOWS_DRIVE_RE.match(raw_path):
+        raise CraftyError(403, "PATH_TRAVERSAL", "Caminho absoluto não é permitido.")
+
+    trimmed = raw_path.strip("/")
+    if not trimmed:
+        if allow_empty:
+            return ""
+        raise CraftyError(400, "INVALID_PATH", "Caminho do arquivo é obrigatório.")
+
+    segments = trimmed.split("/")
+    cleaned: list[str] = []
+    for seg in segments:
+        if not seg or seg == ".":
+            raise CraftyError(400, "INVALID_PATH", "Caminho inválido.")
+        if seg == "..":
+            raise CraftyError(403, "PATH_TRAVERSAL", "Tentativa de path traversal bloqueada.")
+        cleaned.append(seg)
+    return "/".join(cleaned)
+
+
+def validate_entry_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise CraftyError(400, "INVALID_NAME", "Nome inválido.")
+    if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+        raise CraftyError(400, "INVALID_NAME", "Nome contém caracteres de controle inválidos.")
+    cleaned = name.strip()
+    if not cleaned:
+        raise CraftyError(400, "INVALID_NAME", "Nome não pode ser vazio.")
+    if "/" in cleaned or "\\" in cleaned or cleaned in (".", "..") or _WINDOWS_DRIVE_RE.match(cleaned):
+        raise CraftyError(403, "PATH_TRAVERSAL", "Nome contém separadores ou sequência proibida.")
+    return cleaned
 
 
 def clean_sentinel(value: Any) -> str | None:
@@ -154,14 +206,14 @@ class CraftyClient:
         self._verify_tls = verify_tls
         self._transport = transport
 
-    def _client(self, token: str | None = None) -> httpx.AsyncClient:
+    def _client(self, token: str | None = None, *, timeout: float = 10.0) -> httpx.AsyncClient:
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         return httpx.AsyncClient(
             base_url=self._base_url,
             verify=self._verify_tls,
-            timeout=10.0,
+            timeout=timeout,
             headers=headers,
             transport=self._transport,
         )
@@ -246,6 +298,9 @@ class CraftyClient:
             stats = {}
         return {"server": srv_resp.get("data") or {}, "stats": stats}
 
+    async def update_server_config(self, token: str, server_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("PATCH", f"/api/v2/servers/{server_id}", token=token, json=updates)
+
     async def get_server_stats(self, token: str, server_id: str) -> dict[str, Any]:
         stats_resp = await self._request("GET", f"/api/v2/servers/{server_id}/stats", token=token)
         raw_stats = stats_resp.get("data")
@@ -272,13 +327,13 @@ class CraftyClient:
             "file": str(file).lower(),
             "colors": str(colors).lower(),
             "raw": str(raw).lower(),
-            "html": str(html).lower(),
+            "html": "false",
         }
         logs_resp = await self._request("GET", f"/api/v2/servers/{server_id}/logs", token=token, params=params)
         raw_logs = logs_resp.get("data")
         if not isinstance(raw_logs, list):
             return []
-        return [str(line) for line in raw_logs]
+        return [sanitize_log_line(line) for line in raw_logs]
 
     async def send_action(self, token: str, server_id: str, action: str) -> dict[str, Any]:
         return await self._request("POST", f"/api/v2/servers/{server_id}/action/{action}", token=token)
@@ -292,6 +347,182 @@ class CraftyClient:
             headers={"Content-Type": "text/plain; charset=utf-8"},
         )
 
+    async def list_files(self, token: str, server_id: str, rel_path: str = "") -> list[dict[str, Any]]:
+        resp = await self._request(
+            "POST",
+            f"/api/v2/servers/{server_id}/files",
+            token=token,
+            json={"page": "files", "path": rel_path},
+        )
+        raw_data = resp.get("data")
+        if not isinstance(raw_data, dict):
+            return []
+        entries: list[dict[str, Any]] = []
+        for name, meta in raw_data.items():
+            if name == "root_path" or not isinstance(meta, dict):
+                continue
+            item_path = str(meta.get("path") or (f"{rel_path}/{name}" if rel_path else name)).replace("\\", "/")
+            is_dir = bool(meta.get("dir", False))
+            entries.append(
+                {
+                    "name": str(name),
+                    "path": item_path,
+                    "is_dir": is_dir,
+                    "size": None if is_dir else clean_sentinel(meta.get("size")),
+                    "modified": clean_sentinel(meta.get("modified")),
+                    "can_open": False if is_dir else bool(meta.get("can_open", False)),
+                    "mime": None if is_dir else clean_sentinel(meta.get("mime")),
+                }
+            )
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].casefold()))
+        return entries
+
+    async def ensure_exists(self, token: str, server_id: str, rel_path: str) -> None:
+        """O Crafty devolve 500 (com traceback) para caminhos inexistentes; checamos antes."""
+        parent, _, name = rel_path.rpartition("/")
+        entries = await self.list_files(token, server_id, parent)
+        if not any(e["name"] == name for e in entries):
+            raise CraftyError(404, "NOT_FOUND", "Arquivo ou diretório não encontrado.")
+
+    async def read_file(self, token: str, server_id: str, rel_path: str) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            f"/api/v2/servers/{server_id}/files",
+            token=token,
+            json={"page": "files", "path": rel_path},
+        )
+        raw_data = resp.get("data")
+        if not isinstance(raw_data, dict) or "content" not in raw_data:
+            raise CraftyError(400, "NOT_A_FILE", "O caminho informado não é um arquivo de texto legível.")
+        return {
+            "content": str(raw_data.get("content", "")),
+            "attributes": raw_data.get("attributes") if isinstance(raw_data.get("attributes"), dict) else {},
+        }
+
+    async def save_file(
+        self,
+        token: str,
+        server_id: str,
+        rel_path: str,
+        contents: str,
+        *,
+        modified_epoch: float | None = None,
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "path": rel_path,
+            "contents": contents,
+            "overwrite": overwrite,
+        }
+        if modified_epoch is not None:
+            body["modified_epoch"] = modified_epoch
+        resp = await self._request("PATCH", f"/api/v2/servers/{server_id}/files", token=token, json=body)
+        data = resp.get("data")
+        return data.get("attributes") if isinstance(data, dict) and isinstance(data.get("attributes"), dict) else {}
+
+    async def create_file_entry(
+        self,
+        token: str,
+        server_id: str,
+        parent: str,
+        name: str,
+        *,
+        is_dir: bool = False,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PUT",
+            f"/api/v2/servers/{server_id}/files/create",
+            token=token,
+            json={"parent": parent, "name": name, "directory": is_dir},
+        )
+
+    async def rename_file_entry(
+        self,
+        token: str,
+        server_id: str,
+        rel_path: str,
+        new_name: str,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PATCH",
+            f"/api/v2/servers/{server_id}/files/create",
+            token=token,
+            json={"path": rel_path, "new_name": new_name},
+        )
+
+    async def delete_file_entry(self, token: str, server_id: str, rel_path: str) -> dict[str, Any]:
+        return await self._request(
+            "DELETE",
+            f"/api/v2/servers/{server_id}/files",
+            token=token,
+            json={"file_system_objects": [{"filename": rel_path}]},
+        )
+
+    async def upload_file(
+        self,
+        token: str,
+        server_id: str,
+        rel_dir: str,
+        filename: str,
+        data: bytes,
+    ) -> dict[str, Any]:
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "fileName": filename,
+            "fileSize": str(len(data)),
+            "fileId": str(uuid.uuid4()),
+            "totalChunks": "1",
+            "location": rel_dir,
+        }
+        return await self._request(
+            "POST",
+            f"/api/v2/servers/{server_id}/files/upload",
+            token=token,
+            content=data,
+            headers=headers,
+            timeout=30.0,
+        )
+
+    async def download_file(
+        self,
+        token: str,
+        server_id: str,
+        rel_path: str,
+        *,
+        max_bytes: int = 50 * 1024 * 1024,
+    ) -> tuple[bytes, str]:
+        encoded = quote(rel_path, safe="/")
+        path = f"/api/v2/servers/{server_id}/files/{encoded}/download"
+        try:
+            async with self._client(token=token, timeout=30.0) as client:
+                resp = await client.get(path)
+        except httpx.HTTPError as exc:
+            raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
+
+        content_type = resp.headers.get("content-type", "application/octet-stream")
+        if resp.status_code >= 400 or "application/json" in content_type.lower():
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            if resp.status_code >= 400 or body.get("status") == "error":
+                err_code = str(body.get("error") or f"HTTP_{resp.status_code}")
+                err_detail = str(body.get("error_data") or err_code)
+                if resp.status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
+                    mapped = 401
+                elif resp.status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED"):
+                    mapped = 403
+                elif resp.status_code == 404:
+                    mapped = 404
+                else:
+                    mapped = resp.status_code if resp.status_code >= 400 else 400
+                raise CraftyError(mapped, err_code, err_detail)
+
+        raw = resp.content
+        if len(raw) > max_bytes:
+            raise CraftyError(413, "FILE_TOO_LARGE", "Arquivo excede o limite máximo permitido para download.")
+        return raw, content_type
+
     async def _request(
         self,
         method: str,
@@ -301,9 +532,10 @@ class CraftyClient:
         content: bytes | None = None,
         params: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
+        timeout: float = 10.0,
     ) -> dict[str, Any]:
         try:
-            async with self._client(token=token) as client:
+            async with self._client(token=token, timeout=timeout) as client:
                 resp = await client.request(
                     method,
                     path,
@@ -325,10 +557,13 @@ class CraftyClient:
             err_detail = str(body.get("error_data") or err_code)
             if resp.status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
                 mapped_status = 401
-            elif resp.status_code == 403 or err_code == "NOT_AUTHORIZED":
+            elif resp.status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED", "TRAVERSAL_DETECTED"):
                 mapped_status = 403
-            elif err_code == "SERVER_NOT_RUNNING":
+            elif err_code == "SERVER_NOT_RUNNING" or resp.status_code == 409:
                 mapped_status = 409
+            elif err_code == "FILE EXISTS":
+                mapped_status = 409
+                err_code = "FILE_EXISTS"
             elif resp.status_code >= 400:
                 mapped_status = resp.status_code
             else:
