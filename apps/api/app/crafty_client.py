@@ -59,17 +59,28 @@ class CraftyClient:
         statuses: dict[str, dict[str, Any]] = {}
         try:
             status_resp = await self._request("GET", "/api/v2/servers/status", token=token)
-            raw_status = status_resp.get("data") or {}
+            raw_status = status_resp.get("data")
             if isinstance(raw_status, dict):
-                statuses = raw_status
+                statuses = {
+                    str(k): v
+                    for k, v in raw_status.items()
+                    if isinstance(v, dict)
+                }
+            elif isinstance(raw_status, list):
+                for item in raw_status:
+                    if not isinstance(item, dict):
+                        continue
+                    item_id = item.get("server_id") or item.get("id")
+                    if item_id is not None and str(item_id):
+                        statuses[str(item_id)] = item
         except CraftyError:
             statuses = {}
 
         merged: list[dict[str, Any]] = []
         for srv in servers:
-            sid = str(srv.get("server_id", ""))
-            st = statuses.get(sid) if isinstance(statuses, dict) else None
-            merged.append({**srv, "runtime": st or {}})
+            sid = str(srv.get("server_id") or srv.get("id") or "")
+            st = statuses.get(sid)
+            merged.append({**srv, "runtime": st if isinstance(st, dict) else {}})
         return merged
 
     async def get_server(self, token: str, server_id: str) -> dict[str, Any]:

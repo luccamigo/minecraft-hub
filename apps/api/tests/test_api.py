@@ -146,3 +146,81 @@ def test_crafty_unreachable_returns_503() -> None:
     tc = _make_mock_app(crafty_down=True)
     resp = tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
     assert resp.status_code == 503
+
+
+def test_servers_status_list_format_crafty_49() -> None:
+    srv_online = SRV_ID
+    srv_offline = "22222222-2222-4333-8444-555555555555"
+    srv_by_server_id = "33333333-2222-4333-8444-555555555555"
+    srv_missing = "44444444-2222-4333-8444-555555555555"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v2/auth/login":
+            return httpx.Response(200, json={"status": "ok", "data": {"token": "crafty-secret-jwt"}})
+        if path == "/api/v2/servers":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": [
+                        {"server_id": srv_online, "server_name": "Survival", "type": "minecraft-java"},
+                        {"server_id": srv_offline, "server_name": "Creative", "type": "minecraft-java"},
+                        {"server_id": srv_by_server_id, "server_name": "Lobby", "type": "minecraft-java"},
+                        {"server_id": srv_missing, "server_name": "Sem Status", "type": "minecraft-java"},
+                    ],
+                },
+            )
+        if path == "/api/v2/servers/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": [
+                        {
+                            "id": srv_online,
+                            "world_name": "Survival",
+                            "running": True,
+                            "online": 3,
+                            "max": 20,
+                            "version": "1.21.4",
+                            "desc": "Servidor Survival",
+                            "icon": None,
+                        },
+                        {
+                            "id": srv_offline,
+                            "world_name": "Creative",
+                            "running": False,
+                            "online": 0,
+                            "max": 0,
+                            "version": "False",
+                            "desc": "False",
+                            "icon": None,
+                        },
+                        {
+                            "server_id": srv_by_server_id,
+                            "running": True,
+                            "online": 1,
+                            "max": 10,
+                        },
+                        "ignored-non-dict",
+                        {"world_name": "sem-id", "running": True},
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
+    app = create_app(crafty_client=client)
+    tc = TestClient(app)
+    tc.post("/api/auth/login", json={"username": "admin", "password": "secret"}, headers=CSRF_HEADERS)
+
+    resp = tc.get("/api/servers")
+    assert resp.status_code == 200
+    by_id = {srv["server_id"]: srv for srv in resp.json()["servers"]}
+
+    assert by_id[srv_online]["runtime"]["running"] is True
+    assert by_id[srv_online]["runtime"]["online"] == 3
+    assert by_id[srv_offline]["runtime"]["running"] is False
+    assert by_id[srv_by_server_id]["runtime"]["running"] is True
+    assert by_id[srv_missing]["runtime"] == {}

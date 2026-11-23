@@ -28,8 +28,36 @@ function asRecord(value: unknown): JsonRecord | null {
     : null;
 }
 
+const EMPTY_DISPLAY_SENTINELS = new Set([
+  "false",
+  "none",
+  "null",
+  "n/a",
+  "undefined",
+]);
+
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function asDisplayString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || EMPTY_DISPLAY_SENTINELS.has(trimmed.toLowerCase())) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function resolveApiUrl(
+  path: string,
+  baseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL,
+): string {
+  const trimmed =
+    typeof baseUrl === "string" ? baseUrl.trim().replace(/\/+$/, "") : "";
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  if (!trimmed) return normalizedPath;
+  return `${trimmed}${normalizedPath}`;
 }
 
 function asId(value: unknown): string | undefined {
@@ -95,7 +123,7 @@ async function requestJson(
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(resolveApiUrl(path), {
       ...init,
       credentials: "include",
       headers,
@@ -242,13 +270,13 @@ function normalizeServerSummary(raw: unknown): ServerSummary | null {
   return {
     server_id: id,
     server_name: name,
-    type: asString(rec.type) ?? asString(rec.server_type) ?? null,
+    type: asDisplayString(rec.type) ?? asDisplayString(rec.server_type) ?? null,
     running,
     status,
     version:
-      asString(rec.version) ??
-      asString(runtime?.version) ??
-      asString(stats?.version) ??
+      asDisplayString(rec.version) ??
+      asDisplayString(runtime?.version) ??
+      asDisplayString(stats?.version) ??
       null,
     server_port:
       asNumber(rec.server_port) ??
@@ -335,24 +363,26 @@ export async function getServer(
     memoryPercent:
       asNumber(statsNode.mem_percent) ?? asNumber(statsNode.memory_percent),
     memoryUsage:
-      asString(statsNode.mem) ??
-      asString(statsNode.memory_usage) ??
-      asString(statsNode.memory),
+      asDisplayString(statsNode.mem) ??
+      asDisplayString(statsNode.memory_usage) ??
+      asDisplayString(statsNode.memory),
     playersOnline:
       asNumber(statsNode.online) ?? asNumber(statsNode.players_online),
     playersMax: asNumber(statsNode.max) ?? asNumber(statsNode.players_max),
     players,
     version:
-      asString(statsNode.version) ??
-      asString(serverNode.version) ??
+      asDisplayString(statsNode.version) ??
+      asDisplayString(serverNode.version) ??
       summary.version ??
       null,
     worldName:
-      asString(statsNode.world_name) ?? asString(serverNode.world_name) ?? null,
+      asDisplayString(statsNode.world_name) ??
+      asDisplayString(serverNode.world_name) ??
+      null,
     uptime:
-      asString(statsNode.started) ??
-      asString(statsNode.uptime) ??
-      asString(data.uptime) ??
+      asDisplayString(statsNode.started) ??
+      asDisplayString(statsNode.uptime) ??
+      asDisplayString(data.uptime) ??
       null,
     port:
       asNumber(serverNode.server_port) ??

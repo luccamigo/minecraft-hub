@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { getHealth, resolveApiUrl } from "../api/client";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -16,6 +17,7 @@ function getHeader(init: RequestInit | undefined, name: string): string | null {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -544,5 +546,90 @@ describe("Minecraft Hub — Fase 1 (testes simulados com contrato real do BFF)",
         init?.method === "POST",
     );
     expect(getHeader(startCall?.[1], "X-Requested-With")).toBe("MinecraftHub");
+  });
+
+  it("trata valores 'False'/'false' vindos do Crafty em versão, iniciado, mundo e memória como '—'", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/health") {
+        return jsonResponse({ status: "ok", crafty: { reachable: true } });
+      }
+      if (url === "/api/auth/me") {
+        return jsonResponse({ status: "ok", user: { user_id: 1, username: "admin" } });
+      }
+      if (url === "/api/servers") {
+        return jsonResponse({
+          status: "ok",
+          servers: [
+            {
+              server_id: "srv-crafty-false",
+              server_name: "Servidor Novo",
+              type: "minecraft-java",
+              version: "False",
+              runtime: { running: false, version: "False" },
+            },
+          ],
+        });
+      }
+      if (url === "/api/servers/srv-crafty-false") {
+        return jsonResponse({
+          status: "ok",
+          server: {
+            server_id: "srv-crafty-false",
+            server_name: "Servidor Novo",
+            type: "minecraft-java",
+          },
+          stats: {
+            running: false,
+            cpu: 0,
+            mem_percent: 0,
+            mem: "False",
+            online: 0,
+            max: 20,
+            players: [],
+            version: "False",
+            world_name: "false",
+            started: "False",
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: "Servidor Novo" }),
+    ).toBeInTheDocument();
+
+    expect(screen.queryByText(/^False$/i)).not.toBeInTheDocument();
+    const ambiente = screen.getByText("Ambiente").closest("article");
+    expect(ambiente).not.toBeNull();
+    const dds = within(ambiente as HTMLElement).getAllByRole("definition");
+    expect(dds.map((el) => el.textContent)).toEqual(["—", "—", "—"]);
+  });
+
+  it("respeita VITE_API_BASE_URL quando configurado e mantém caminho relativo quando ausente", async () => {
+    expect(resolveApiUrl("/api/health", undefined)).toBe("/api/health");
+    expect(resolveApiUrl("/api/health", "")).toBe("/api/health");
+    expect(resolveApiUrl("/api/health", "http://127.0.0.1:18080")).toBe(
+      "http://127.0.0.1:18080/api/health",
+    );
+    expect(resolveApiUrl("/api/health", "http://127.0.0.1:18080/")).toBe(
+      "http://127.0.0.1:18080/api/health",
+    );
+
+    vi.stubEnv("VITE_API_BASE_URL", "http://127.0.0.1:18080/");
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        jsonResponse({ status: "ok", crafty: { reachable: true } }),
+      );
+
+    const health = await getHealth();
+    expect(health.craftyConnected).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:18080/api/health",
+      expect.objectContaining({ credentials: "include" }),
+    );
   });
 });
