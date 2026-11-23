@@ -1,6 +1,6 @@
 # Roadmap e Backlog Priorizado — Minecraft Hub
 
-- **Estado atual:** **Fase 0 em andamento** (documentação e preparação do repositório; nenhuma linha de código de aplicação implementada).
+- **Estado atual:** **Fase 1 concluída** (commit `2412243`, validada ponta a ponta contra Crafty 4.9.0 real); **Fase 2 em andamento**.
 - **Alinhamento:** Prompt Mestre §9, [ADR-001](DECISIONS/ADR-001-arquitetura-crafty.md), [PROJECT_SCOPE.md](PROJECT_SCOPE.md), [REQUIREMENTS.md](REQUIREMENTS.md) e papéis da equipe (`Shared/equipe/arquitetura.md`).
 - **Regra de progresso:** nenhuma tarefa muda para `concluído` sem evidência verificável; itens de código só avançam após revisão (Duas-Caras), segurança quando aplicável (Charada) e validação (Harley).
 
@@ -10,9 +10,9 @@
 
 | Fase | Nome | Foco principal | Estado |
 |---|---|---|---|
-| **Fase 0** | Investigação e documentação | Auditoria Crafty/Modrinth, ADR-001, visão, escopo, requisitos, docs obrigatórios e backlog | `em andamento` |
-| **Fase 1** | Fundação funcional | Docker Compose de teste, estrutura BFF + Web, login, listagem/seleção real e 1ª ação autorizada | `pendente` |
-| **Fase 2** | Interface unificada (Paridade Crafty) | Dashboard, console WS, arquivos, configs, backups e demais itens de `CRAFTY_PARITY.md` | `pendente` |
+| **Fase 0** | Investigação e documentação | Auditoria Crafty/Modrinth, ADR-001, visão, escopo, requisitos, docs obrigatórios e backlog | `concluído` |
+| **Fase 1** | Fundação funcional | Docker Compose de teste, estrutura BFF + Web, login, listagem/seleção real e 1ª ação autorizada | `concluído` |
+| **Fase 2** | Interface unificada (Paridade Crafty) | Dashboard, console WS, arquivos, configs, backups e demais itens de `CRAFTY_PARITY.md` | `em andamento` |
 | **Fase 3** | Gerenciador de mods e plugins | Modrinth API v2, detecção, hash, dependências, instalação segura, atualização e remoção | `pendente` |
 | **Fase 4** | Loaders e modpacks | Gestão dos 7 loaders com pré-check/backup e importação `.mrpack` com recuperação | `pendente` |
 | **Fase 5** | Integrações, hardening e prontidão | `playit.gg` (leitura/assistido), avaliação AutoModpack, E2E, segurança, deploy e rollback | `pendente` |
@@ -27,13 +27,13 @@
 |---|---|---|---|---|---|---|
 | `F0-01` | Auditar `crafty-4` (`v4.9.0`), comparar Abordagem A vs. B e registrar `ADR-001` e `ARCHITECTURE.md` | — | Batman | — | `docs/DECISIONS/ADR-001-arquitetura-crafty.md` e `docs/ARCHITECTURE.md` presentes no repo com fontes reais (`v4.9.0`) e diagrama Mermaid | `concluído` |
 | `F0-02` | Criar matriz inicial `CRAFTY_PARITY.md`, `INTEGRATIONS.md`, `MOD_MANAGEMENT.md` e `TESTING.md` | `F0-01` | Batman | — | Os 4 arquivos presentes em `docs/` distinguindo fatos verificados de itens não testados | `concluído` |
-| `F0-03` | Escrever `PROJECT_VISION.md`, `PROJECT_SCOPE.md`, `REQUIREMENTS.md` e `ROADMAP.md` | `F0-01`, `F0-02` | Ra's | Batman | Os 4 documentos presentes em `docs/`, fiéis à Fase 0, com requisitos rastreáveis (`Dado/Quando/Então`) e decisões abertas listadas | `concluído` (nesta entrega) |
-| `F0-04` | Escrever `docs/SECURITY.md` (modelo de ameaças, segredos, RBAC, path traversal, containers) | `F0-01`, `F0-03` | Charada | Batman | `docs/SECURITY.md` cobre todas as restrições de segurança do Prompt §6 e requisitos `RNF-SEG-*` | `pendente` |
-| `F0-05` | Escrever `docs/DEPLOYMENT.md` (rascunho inicial Docker Compose Ubuntu, volumes, env, rollback) | `F0-01`, `F0-04` | Alfred | Batman | `docs/DEPLOYMENT.md` documenta estrutura isolada de teste e pré-requisitos de futura produção sem presumir dados não verificados | `pendente` |
-| `F0-06` | Criar `README.md`, `AGENTS.md` e `CHANGELOG.md` na raiz do repositório | `F0-03`–`F0-05` | Pinguim | Batman | Os 3 arquivos presentes na raiz refletindo exclusivamente o estado real do repositório | `pendente` |
-| `F0-07` | Definir identidade visual, navegação por servidor e wireframes/estados da Fase 1–2 (`DESIGN.md`) | `F0-03` | Selina | Ra's | Especificação cobrindo tema escuro, desktop + mobile, estados vazio/erro/carregamento e confirmação de ações perigosas | `pendente` |
+| `F0-03` | Escrever `PROJECT_VISION.md`, `PROJECT_SCOPE.md`, `REQUIREMENTS.md` e `ROADMAP.md` | `F0-01`, `F0-02` | Ra's | Batman | Os 4 documentos presentes em `docs/`, fiéis à Fase 0, com requisitos rastreáveis (`Dado/Quando/Então`) e decisões abertas listadas | `concluído` |
+| `F0-04` | Escrever `docs/SECURITY.md` (modelo de ameaças, segredos, RBAC, path traversal, containers) | `F0-01`, `F0-03` | Charada | Batman | `docs/SECURITY.md` cobre todas as restrições de segurança do Prompt §6 e requisitos `RNF-SEG-*` | `concluído` |
+| `F0-05` | Escrever `docs/DEPLOYMENT.md` (rascunho inicial Docker Compose Ubuntu, volumes, env, rollback) | `F0-01`, `F0-04` | Alfred | Batman | `docs/DEPLOYMENT.md` documenta estrutura isolada de teste e pré-requisitos de futura produção sem presumir dados não verificados | `concluído` |
+| `F0-06` | Criar `README.md`, `AGENTS.md` e `CHANGELOG.md` na raiz do repositório | `F0-03`–`F0-05` | Pinguim | Batman | Os 3 arquivos presentes na raiz refletindo exclusivamente o estado real do repositório | `concluído` |
+| `F0-07` | Definir identidade visual, navegação por servidor e wireframes/estados da Fase 1–2 (`DESIGN.md`) | `F0-03` | Selina | Ra's | Especificação cobrindo tema escuro, desktop + mobile, estados vazio/erro/carregamento e confirmação de ações perigosas | `concluído` |
 
-**Gate de saída da Fase 0:** todos os documentos obrigatórios do Prompt §7 criados e consistentes entre si; nenhum código de produção tocado; commit inicial organizado aprovado pelo Batman.
+**Gate de saída da Fase 0:** concluído (commit `2a05559`).
 
 ---
 
@@ -43,13 +43,13 @@
 
 | ID | Tarefa concreta | Dependências | Dono | Apoio / Revisão | Critério de aceitação testável | Estado |
 |---|---|---|---|---|---|---|
-| `F1-01` | Criar `docker/docker-compose.dev.yml` com Crafty 4 isolado (volumes descartáveis), BFF FastAPI, Frontend Vite e health checks (sem `docker.sock`, não-root nos serviços próprios) | `F0-05` | Alfred | Charada | `docker compose up` sobe Crafty + BFF + Web limpos; recriar containers preserva volumes de teste (`RNF-ISO-02`); `/api/health` responde `200` | `pendente` |
-| `F1-02` | Implementar núcleo do BFF FastAPI (`apps/api`): `/api/health`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` com sessão `HttpOnly` e proxy de credenciais ao Crafty | `F1-01` | Bane | Duas-Caras, Charada | Login válido abre sessão `HttpOnly` sem expor token Crafty; credencial inválida retorna `401`; logout invalida sessão (`RF-SRV-01`, `RNF-SEG-01`) | `pendente` |
-| `F1-03` | Implementar endpoints `/api/servers`, `/api/servers/{id}` e `/api/servers/{id}/action/{action}` (start/stop/restart) respeitando RBAC do Crafty + logs estruturados | `F1-02` | Bane | Duas-Caras, Charada | Lista servidores reais do Crafty de teste, executa ação autorizada e bloqueia usuário sem permissão com `403` (`RF-SRV-02`, `RF-SRV-03`, `RNF-SEG-02`) | `pendente` |
-| `F1-04` | Implementar casca do Frontend React/TS/Tailwind/Vite (`apps/web`): tela de login, layout com seletor de servidor sempre visível, dashboard inicial com status real e botões iniciar/parar/reiniciar | `F0-07`, `F1-02`, `F1-03` | Hera | Selina, Duas-Caras | Usuário autentica, seleciona servidor real, vê status atualizado e executa ação com feedback visual em desktop e mobile (`RNF-USA-01`) | `pendente` |
-| `F1-05` | Criar suítes automatizadas da Fase 1 (pytest unitário/integração + Vitest) e validar ponta a ponta no Crafty de teste | `F1-03`, `F1-04` | Harley | Bane, Hera | Todos os testes da Fase 1 passam com evidência registrada; `CP-01`, `CP-02` e parte de `CP-05` atualizados em `CRAFTY_PARITY.md` | `pendente` |
+| `F1-01` | Criar `docker/docker-compose.dev.yml` com Crafty 4 isolado (volumes descartáveis), BFF FastAPI, Frontend Vite e health checks (sem `docker.sock`, não-root nos serviços próprios) | `F0-05` | Alfred | Charada | `docker compose up` sobe Crafty + BFF + Web limpos; recriar containers preserva volumes de teste (`RNF-ISO-02`); `/api/health` responde `200` | `concluído` |
+| `F1-02` | Implementar núcleo do BFF FastAPI (`apps/api`): `/api/health`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` com sessão `HttpOnly` e proxy de credenciais ao Crafty | `F1-01` | Bane | Duas-Caras, Charada | Login válido abre sessão `HttpOnly` sem expor token Crafty; credencial inválida retorna `401`; logout invalida sessão (`RF-SRV-01`, `RNF-SEG-01`) | `concluído` |
+| `F1-03` | Implementar endpoints `/api/servers`, `/api/servers/{id}` e `/api/servers/{id}/action/{action}` (start/stop/restart) respeitando RBAC do Crafty + logs estruturados | `F1-02` | Bane | Duas-Caras, Charada | Lista servidores reais do Crafty de teste, executa ação autorizada e bloqueia usuário sem permissão com `403` (`RF-SRV-02`, `RF-SRV-03`, `RNF-SEG-02`) | `concluído` |
+| `F1-04` | Implementar casca do Frontend React/TS/Tailwind/Vite (`apps/web`): tela de login, layout com seletor de servidor sempre visível, dashboard inicial com status real e botões iniciar/parar/reiniciar | `F0-07`, `F1-02`, `F1-03` | Hera | Selina, Duas-Caras | Usuário autentica, seleciona servidor real, vê status atualizado e executa ação com feedback visual em desktop e mobile (`RNF-USA-01`) | `concluído` |
+| `F1-05` | Criar suítes automatizadas da Fase 1 (pytest unitário/integração + Vitest) e validar ponta a ponta no Crafty de teste | `F1-03`, `F1-04` | Harley | Bane, Hera | Todos os testes da Fase 1 passam com evidência registrada; `CP-01`, `CP-02` e parte de `CP-05` atualizados em `CRAFTY_PARITY.md` | `concluído` |
 
-**Gate de saída da Fase 1:** painel funcional operando contra Crafty de teste real (zero mock disfarçado de dado real), revisão Duas-Caras + Charada (auth/RBAC) + validação Harley aprovadas.
+**Gate de saída da Fase 1:** concluído e aprovado no commit `2412243`. Relatório de aceite ponta a ponta com Crafty 4.9.0 real em `Shared/equipe/entregas/minecraft-hub-fase1-harley/relatorio-aceite-fase1.md`.
 
 ---
 
@@ -59,8 +59,8 @@
 
 | ID | Tarefa concreta | Dependências | Dono | Apoio / Revisão | Critério de aceitação testável | Estado |
 |---|---|---|---|---|---|---|
-| `F2-01` | Dashboard de servidor completo: métricas CPU/RAM, histórico e lista de jogadores (`CP-03`) | `F1-05` | Bane + Hera | Selina, Duas-Caras | Dados de `/stats` e `/history` refletidos corretamente na UI, incluindo estado offline (`RF-SRV-04`) | `pendente` |
-| `F2-02` | Ponte WebSocket no BFF + aba de console interativo em tempo real e envio de comandos (`CP-06`) | `F1-05` | Bane + Hera | Duas-Caras, Charada | Stream de logs ao vivo funciona sem expor cookie do Crafty ao navegador; comando enviado chega ao `stdin`; usuário sem permissão recebe `403` (`RF-SRV-05`) | `pendente` |
+| `F2-01` | Dashboard de servidor completo: métricas CPU/RAM, histórico e lista de jogadores (`CP-03`) | `F1-05` | Bane + Hera | Selina, Duas-Caras | Dados de `/stats` e `/history` refletidos corretamente na UI, incluindo estado offline (`RF-SRV-04`) | `em andamento` |
+| `F2-02` | Ponte WebSocket no BFF + aba de console interativo em tempo real e envio de comandos (`CP-06`) | `F1-05` | Bane + Hera | Duas-Caras, Charada | Stream de logs ao vivo funciona sem expor cookie do Crafty ao navegador; comando enviado chega ao `stdin`; usuário sem permissão recebe `403` (`RF-SRV-05`) | `em andamento` |
 | `F2-03` | Gerenciador de arquivos e editor de configurações (`server.properties`, parâmetros Java) com proteção anti path traversal (`CP-07`, `CP-08`) | `F1-05` | Bane + Hera | Duas-Caras, Charada | CRUD/upload/download/zip funcionam dentro da pasta do servidor; `../` e caminhos externos retornam `400`/`403` (`RF-SRV-06`, `RNF-SEG-03`) | `pendente` |
 | `F2-04` | Gestão de backups (listar, configurar, criar, baixar, restaurar, excluir) com progresso e confirmação (`CP-09`) | `F1-05` | Bane + Hera | Duas-Caras, Harley | Backup criado e restaurado com sucesso comprovado em servidor descartável; erro na restauração não anuncia sucesso (`RF-SRV-07`, `RNF-CON-02`) | `pendente` |
 | `F2-05` | Criação, importação, clonagem e remoção de servidores com confirmação reforçada (`CP-04`) | `F2-01` | Bane + Hera | Duas-Caras | Criar/clonar/remover servidor descartável funciona e bloqueia não autorizados (`RF-SRV-08`) | `pendente` |
@@ -123,5 +123,5 @@
 
 ## Dependências externas e bloqueios conhecidos
 
-- **Inspeção do servidor Ubuntu de produção:** bloqueada até autorização explícita do Lucca (não bloqueia Fases 0 a 4 nem testes isolados da Fase 5).
-- **Decisões de produto em aberto (`D-MH-01` a `D-MH-04`):** registradas em [PROJECT_SCOPE.md](PROJECT_SCOPE.md#8-decisões-de-produto-em-aberto-para-o-lucca); nenhuma bloqueia o início da Fase 1.
+- **Inspeção do servidor Ubuntu de produção:** bloqueada até autorização explícita do Lucca (não bloqueia Fases 1 a 4 nem testes isolados da Fase 5).
+- **Decisões de produto aprovadas (`D-MH-01` a `D-MH-04`):** registradas formalmente em [PROJECT_SCOPE.md](PROJECT_SCOPE.md#8-decisões-de-produto-aprovadas-pelo-lucca-23112026). Nenhuma decisão em aberto bloqueia as Fases 1 a 3.

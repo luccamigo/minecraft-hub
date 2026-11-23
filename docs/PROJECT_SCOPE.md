@@ -1,6 +1,6 @@
 # Escopo do Produto — Minecraft Hub
 
-- **Estado atual:** Fase 0 (documentação e especificação; nenhuma funcionalidade implementada).
+- **Estado atual:** Fase 1 concluída (commit `2412243`, validada ponta a ponta contra Crafty 4.9.0 real); Fase 2 em andamento.
 - **Referências:** [PROJECT_VISION.md](PROJECT_VISION.md), [ADR-001](DECISIONS/ADR-001-arquitetura-crafty.md), [CRAFTY_PARITY.md](CRAFTY_PARITY.md), [MOD_MANAGEMENT.md](MOD_MANAGEMENT.md), [INTEGRATIONS.md](INTEGRATIONS.md).
 
 ---
@@ -135,11 +135,11 @@ O projeto será considerado concluído na versão v1 (candidata à implantação
 
 ---
 
-## 8. Decisões de produto em aberto para o Lucca
+## 8. Decisões de produto aprovadas pelo Lucca (23/11/2026)
 
-| ID | Pergunta | Opções | Recomendação de Produto (Ra's) | Impacto |
+| ID | Decisão | Opção aprovada | Detalhamento | Impacto / Aplicação |
 |---|---|---|---|---|
-| **D-MH-01** | O MVP das Fases 1–3 (paridade prioritária do Crafty + mods/plugins Modrinth) já deve ser validado com você em ambiente de teste antes de iniciar Loaders/Modpacks (Fase 4)? | A) Sim, validar MVP na Fase 3 antes da Fase 4. B) Seguir direto até a Fase 5 antes da primeira validação. | **Opção A.** Antecipa feedback real sobre UX e fluxo de mods antes da complexidade de troca de loaders. | Não bloqueia Fases 1–3. |
-| **D-MH-02** | Como você pretende acessar o painel administrativo do Minecraft Hub fora da rede local? | A) Apenas rede local + VPN privada (ex.: Tailscale/WireGuard). B) Domínio próprio com HTTPS via reverse proxy + autenticação forte. | **Opção A na v1.** Elimina superfície de ataque pública mantendo acesso remoto seguro; nunca usar túnel `playit.gg` para o painel. | Define desenho final de `docs/SECURITY.md` e `docs/DEPLOYMENT.md` (Fase 5). |
-| **D-MH-03** | Antes de instalar/remover um **mod avulso**, o backup automático do Crafty deve ser obrigatório ou opcional pré-marcado? | A) Obrigatório em operações estruturais (loader, modpack, migração) e opcional pré-marcado para mod avulso. B) Obrigatório inclusive para cada mod avulso. | **Opção A.** Protege mundos grandes sem tornar demorada a instalação de múltiplos mods pequenos, mantendo proteção obrigatória onde o risco é alto. | Define comportamento do fluxo na Fase 3. |
-| **D-MH-04** | Na Fase 1/2, `CP-14` (perfil público/avatares) e login por Passkey podem ficar para o final da Fase 2/pós-MVP, priorizando usuário/senha + TOTP? | A) Sim, priorizar usuário/senha + TOTP primeiro. B) Exigir Passkey e perfil público já na Fase 1. | **Opção A.** Acelera entrega funcional segura na Fase 1 sem abrir mão de autenticação forte. | Define ordem da Fase 1/2. |
+| **D-MH-01** | Validação do MVP | **Opção A** (Validar MVP ao fim da Fase 3 antes da Fase 4) | O MVP das Fases 1 a 3 (paridade prioritária do Crafty + mods/plugins via Modrinth) será homologado com o Lucca em ambiente de testes antes de iniciar a complexidade de loaders e modpacks da Fase 4. | Antecipa feedback real de usabilidade e segurança antes da Fase 4. |
+| **D-MH-02** | Acesso externo ao painel | **Opção A** (Rede local + VPN na v1) | O acesso administrativo externo será feito via rede local e VPN privada (ex.: Tailscale/WireGuard). Fica vedada a exposição direta à internet pública ou o uso do túnel `playit.gg` para o painel na v1. | Define diretrizes de rede em `docs/SECURITY.md` e `docs/DEPLOYMENT.md`. |
+| **D-MH-03** | Política de backup prévio para mods | **Opção A** (Obrigatório em operações estruturais; opcional pré-marcado para mod avulso) | Backup automático compulsório no Crafty antes de operações estruturais (troca de loader, modpacks, migrações); em instalação/remoção de mod avulso, o backup é opcional porém pré-marcado por padrão na UI. | Rege a lógica do resolvedor e da interface na Fase 3. |
+| **D-MH-04** | Escopo de autenticação da Fase 1/2 | **Opção A** (Usuário/senha + TOTP primeiro; Passkey e perfil público no fim da Fase 2) | Prioriza login seguro via usuário/senha e sessão HttpOnly na Fase 1 e TOTP na Fase 2. Passkey e perfil público (`CP-14`) ficam para o fechamento da Fase 2 ou pós-MVP. | Direcionou a entrega da Fase 1 e backlog da Fase 2. |

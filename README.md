@@ -2,8 +2,8 @@
 
 Painel web unificado para gerenciamento de servidores Minecraft, integrando o motor do **Crafty Controller 4** com gerenciamento direto de mods, plugins, modpacks e loaders, além de consulta assistida de túneis playit.gg.
 
-> **Estado atual do projeto (Fase 0 documentada — 23/11/2026):**
-> A arquitetura técnica, diretrizes de paridade com o Crafty, integrações e padrões de teste foram concluídos e validados em `docs/`. O projeto está na transição para a **Fase 1** (scaffolding e infraestrutura local isolada via Docker Compose). Nenhuma funcionalidade de backend ou frontend está em produção ainda.
+> **Estado atual do projeto (Fase 1 concluída — 23/11/2026):**
+> A infraestrutura local isolada via Docker Compose, o núcleo do BFF FastAPI (`apps/api`) e o frontend React (`apps/web`) foram implementados e validados ponta a ponta contra o Crafty Controller 4.9.0 real (commit `2412243`). O projeto encontra-se na transição para a **Fase 2** (paridade avançada: métricas em tempo real, console interativo WebSocket, gerenciador de arquivos e backups). Nenhuma funcionalidade está em produção ainda.
 
 ---
 
@@ -72,8 +72,8 @@ Consulte a documentação em `docs/` para especificações aprofundadas:
 | Fase | Escopo | Estado Atual |
 |---|---|---|
 | **Fase 0** | Levantamento, auditoria do Crafty v4.9.0, ADR-001 e documentação de base | **Concluída** |
-| **Fase 1** | Scaffolding (`apps/api`, `apps/web`), Docker Compose local com mock/instância de teste do Crafty e listagem básica de servidores | **Em andamento** |
-| **Fase 2** | Operações fundamentais do servidor: Start/Stop/Restart, console interativo via WebSocket, monitoramento | Planejada |
+| **Fase 1** | Scaffolding (`apps/api`, `apps/web`), Docker Compose local com Crafty de teste e ciclo de vida inicial de servidores | **Concluída** (commit `2412243`) |
+| **Fase 2** | Operações fundamentais do servidor: métricas completas, console interativo via WebSocket, arquivos, backups | **Em andamento** |
 | **Fase 3** | Gerenciador de Mods e Plugins via Modrinth API v2 | Planejada |
 | **Fase 4** | Gerenciador de Loaders e Modpacks (`.mrpack`) com backup compulsório | Planejada |
 | **Fase 5** | Consulta assistida playit.gg e paridade avançada (arquivos, backups, agendamentos) | Planejada |
