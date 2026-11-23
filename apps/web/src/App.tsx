@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, Menu, RefreshCw, Server } from "lucide-react";
 import {
   ApiError,
   getHealth,
   getMe,
   getServer,
+  isAbortError,
   listServers,
   logout,
   sendServerAction,
@@ -54,6 +55,17 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailReqSeqRef = useRef(0);
+
+  const cancelPendingDetail = useCallback(() => {
+    detailReqSeqRef.current += 1;
+    if (detailAbortRef.current) {
+      detailAbortRef.current.abort();
+      detailAbortRef.current = null;
+    }
+  }, []);
+
   const loadHealth = useCallback(async () => {
     setHealthLoading(true);
     try {
@@ -84,6 +96,7 @@ export function App() {
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
+        cancelPendingDetail();
         setUser(null);
         setSessionState("unauthenticated");
         return;
@@ -99,15 +112,32 @@ export function App() {
     } finally {
       setServersLoading(false);
     }
-  }, []);
+  }, [cancelPendingDetail]);
 
   const loadServerDetail = useCallback(async (serverId: string) => {
+    if (detailAbortRef.current) {
+      detailAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailReqSeqRef.current;
+
     setDetailLoading(true);
     setDetailError(null);
     try {
-      const detail = await getServer(serverId);
+      const detail = await getServer(serverId, controller.signal);
+      if (controller.signal.aborted || seq !== detailReqSeqRef.current) {
+        return;
+      }
       setServerDetail(detail);
     } catch (err) {
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        seq !== detailReqSeqRef.current
+      ) {
+        return;
+      }
       if (err instanceof ApiError && err.status === 401) {
         setUser(null);
         setSessionState("unauthenticated");
@@ -120,9 +150,20 @@ export function App() {
           : "Não foi possível carregar os detalhes do servidor.",
       );
     } finally {
-      setDetailLoading(false);
+      if (seq === detailReqSeqRef.current) {
+        if (detailAbortRef.current === controller) {
+          detailAbortRef.current = null;
+        }
+        setDetailLoading(false);
+      }
     }
   }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingDetail();
+    };
+  }, [cancelPendingDetail]);
 
   useEffect(() => {
     let active = true;
@@ -132,7 +173,8 @@ export function App() {
         const me = await getMe();
         if (!active) return;
         setUser(me);
-        setServersLoading(true); setSessionState("authenticated");
+        setServersLoading(true);
+        setSessionState("authenticated");
       } catch {
         if (!active) return;
         setUser(null);
@@ -152,22 +194,26 @@ export function App() {
 
   useEffect(() => {
     if (sessionState !== "authenticated" || !selectedServerId) {
+      cancelPendingDetail();
       setServerDetail(null);
       setDetailError(null);
       return;
     }
     setFeedback(null);
+    setServerDetail(null);
     void loadServerDetail(selectedServerId);
-  }, [sessionState, selectedServerId, loadServerDetail]);
+  }, [sessionState, selectedServerId, loadServerDetail, cancelPendingDetail]);
 
   async function handleLoginSuccess(session: UserSession) {
     setUser(session);
-    setServersLoading(true); setSessionState("authenticated");
+    setServersLoading(true);
+    setSessionState("authenticated");
     void loadHealth();
   }
 
   async function handleLogout() {
     setLoggingOut(true);
+    cancelPendingDetail();
     try {
       await logout();
     } catch {
@@ -204,6 +250,7 @@ export function App() {
       await Promise.all([loadServerDetail(selectedServerId), loadServers()]);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
+        cancelPendingDetail();
         setUser(null);
         setSessionState("unauthenticated");
         return;

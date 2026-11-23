@@ -32,6 +32,12 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+function asId(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim().length > 0) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function asNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim() !== "") {
@@ -62,22 +68,42 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   return direct ?? fallback;
 }
 
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 async function requestJson(
   path: string,
   init: RequestInit = {},
 ): Promise<unknown> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(init.body ? { "Content-Type": "application/json" } : {}),
+    ...(method === "POST" ? { "X-Requested-With": "MinecraftHub" } : {}),
+  };
+
+  if (init.headers) {
+    const extra = new Headers(init.headers);
+    extra.forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+
   let response: Response;
   try {
     response = await fetch(path, {
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...(init.headers ?? {}),
-      },
       ...init,
+      credentials: "include",
+      headers,
     });
-  } catch {
+  } catch (err) {
+    if (isAbortError(err) || init.signal?.aborted) {
+      throw err;
+    }
     throw new ApiError(
       "Não foi possível conectar à API do Minecraft Hub. Verifique se o backend está ativo.",
       0,
@@ -130,10 +156,10 @@ export async function getHealth(): Promise<HealthStatus> {
 
   const craftyConnected =
     asBoolean(rec.crafty_connected) ??
-    asBoolean(craftyObj?.connected) ??
     asBoolean(craftyObj?.reachable) ??
+    asBoolean(craftyObj?.connected) ??
     (asString(craftyObj?.status)?.toLowerCase() === "ok" ? true : null) ??
-    (rawStatus === "ok");
+    rawStatus === "ok";
 
   const status: HealthStatus["status"] =
     rawStatus === "ok" && craftyConnected
@@ -167,7 +193,7 @@ function normalizeUser(payload: unknown): UserSession {
     "operador";
   return {
     username,
-    userId: asString(userObj.user_id) ?? asString(userObj.id) ?? undefined,
+    userId: asId(userObj.user_id) ?? asId(userObj.id),
     roles: asStringArray(userObj.roles),
     permissions: asStringArray(userObj.permissions),
     superuser: asBoolean(userObj.superuser) ?? undefined,
@@ -197,13 +223,18 @@ export async function logout(): Promise<void> {
 function normalizeServerSummary(raw: unknown): ServerSummary | null {
   const rec = asRecord(raw);
   if (!rec) return null;
-  const id = asString(rec.server_id) ?? asString(rec.id);
+  const id = asId(rec.server_id) ?? asId(rec.id);
   if (!id) return null;
   const name = asString(rec.server_name) ?? asString(rec.name) ?? id;
+  const runtime = asRecord(rec.runtime);
   const stats = asRecord(rec.stats) ?? asRecord(rec.metrics);
   const running =
-    asBoolean(rec.running) ?? asBoolean(stats?.running) ?? null;
+    asBoolean(runtime?.running) ??
+    asBoolean(rec.running) ??
+    asBoolean(stats?.running) ??
+    null;
   const status =
+    asString(runtime?.status) ??
     asString(rec.status) ??
     asString(stats?.status) ??
     (running === true ? "running" : running === false ? "stopped" : null);
@@ -214,9 +245,16 @@ function normalizeServerSummary(raw: unknown): ServerSummary | null {
     type: asString(rec.type) ?? asString(rec.server_type) ?? null,
     running,
     status,
-    version: asString(rec.version) ?? asString(stats?.version) ?? null,
+    version:
+      asString(rec.version) ??
+      asString(runtime?.version) ??
+      asString(stats?.version) ??
+      null,
     server_port:
-      asNumber(rec.server_port) ?? asNumber(rec.port) ?? asNumber(stats?.port),
+      asNumber(rec.server_port) ??
+      asNumber(rec.port) ??
+      asNumber(runtime?.port) ??
+      asNumber(stats?.port),
   };
 }
 
@@ -235,13 +273,19 @@ export async function listServers(): Promise<ServerSummary[]> {
     .filter((item): item is ServerSummary => item !== null);
 }
 
-export async function getServer(serverId: string): Promise<ServerDetail> {
+export async function getServer(
+  serverId: string,
+  signal?: AbortSignal,
+): Promise<ServerDetail> {
   const payload = await requestJson(
     `/api/servers/${encodeURIComponent(serverId)}`,
+    signal ? { signal } : {},
   );
   const root = asRecord(payload) ?? {};
   const data = asRecord(root.data) ?? root;
   const serverNode = asRecord(data.server) ?? data;
+  const runtimeNode =
+    asRecord(data.runtime) ?? asRecord(serverNode.runtime) ?? null;
   const statsNode =
     asRecord(data.stats) ??
     asRecord(data.metrics) ??
@@ -256,9 +300,10 @@ export async function getServer(serverId: string): Promise<ServerDetail> {
 
   const running =
     asBoolean(statsNode.running) ??
+    asBoolean(runtimeNode?.running) ??
     asBoolean(serverNode.running) ??
     asBoolean(data.running) ??
-    (asString(statsNode.status)?.toLowerCase() === "running");
+    asString(statsNode.status)?.toLowerCase() === "running";
 
   const crashed = asBoolean(statsNode.crashed) ?? false;
   const updating = asBoolean(statsNode.updating) ?? false;
@@ -266,6 +311,7 @@ export async function getServer(serverId: string): Promise<ServerDetail> {
 
   const status =
     asString(statsNode.status) ??
+    asString(runtimeNode?.status) ??
     asString(serverNode.status) ??
     (crashed
       ? "crashed"
@@ -337,7 +383,7 @@ export async function sendServerAction(
   );
   const rec = asRecord(payload) ?? {};
   return {
-    ok: asBoolean(rec.ok) ?? true,
+    ok: asBoolean(rec.ok) ?? (asString(rec.status)?.toLowerCase() === "ok" || true),
     action,
     server_id: serverId,
     message: asString(rec.message) ?? asString(rec.detail) ?? undefined,

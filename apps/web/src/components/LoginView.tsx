@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { AlertCircle, Boxes, Loader2, Lock, User } from "lucide-react";
-import { ApiError, login } from "../api/client";
+import { ApiError, getMe, login } from "../api/client";
 import type { HealthStatus, UserSession } from "../api/types";
 import { HealthBadge } from "./HealthBadge";
 
@@ -33,7 +33,8 @@ export function LoginView({
     setSubmitting(true);
     setError(null);
     try {
-      const session = await login(trimmedUser, password);
+      await login(trimmedUser, password);
+      const session = await getMe();
       onSuccess(session);
     } catch (err) {
       if (err instanceof ApiError) {
