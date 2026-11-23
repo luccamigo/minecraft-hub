@@ -1,0 +1,94 @@
+# Ambiente LOCAL e isolado de desenvolvimento do Minecraft Hub (Fase 0/1)
+# - NUNCA aponte estes volumes para dados ou backups de producao.
+# - NAO monta /var/run/docker.sock.
+# - Portas publicadas apenas em 127.0.0.1 para evitar exposicao na rede local.
+
+name: minecraft-hub-dev
+
+services:
+  crafty:
+    image: ${CRAFTY_IMAGE:-registry.gitlab.com/crafty-controller/crafty-4:4.9.0}
+    container_name: minecraft-hub-dev-crafty
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+    ports:
+      - "127.0.0.1:${CRAFTY_DEV_HTTP_PORT:-18000}:8000"    # Crafty HTTP (redireciona para HTTPS)
+      - "127.0.0.1:${CRAFTY_DEV_HTTPS_PORT:-18443}:8443"  # Crafty HTTPS (UI, API v2 e WebSocket)
+      - "127.0.0.1:${CRAFTY_DEV_MC_PORT:-25565}:25565"    # Porta de teste para servidor Minecraft ficticio
+    volumes:
+      - ./dev-data/crafty/backups:/crafty/backups
+      - ./dev-data/crafty/logs:/crafty/logs
+      - ./dev-data/crafty/servers:/crafty/servers
+      - ./dev-data/crafty/config:/crafty/app/config
+      - ./dev-data/crafty/import:/crafty/import
+    healthcheck:
+      test:
+        - "CMD"
+        - "python3"
+        - "-c"
+        - "import ssl, urllib.request; ctx = ssl._create_unverified_context(); urllib.request.urlopen('https://127.0.0.1:8443/login', context=ctx, timeout=5)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    networks:
+      - minecraft-hub-dev
+
+  # ---------------------------------------------------------------------------
+  # Placeholders para os servicos da Fase 1 (descomentar quando apps/api e
+  # apps/web tiverem Dockerfile; ativar com: docker compose --profile app up)
+  # ---------------------------------------------------------------------------
+  # api:
+  #   profiles: ["app"]
+  #   build:
+  #     context: ../apps/api
+  #     dockerfile: Dockerfile
+  #   container_name: minecraft-hub-dev-api
+  #   restart: unless-stopped
+  #   env_file:
+  #     - ../.env
+  #   environment:
+  #     - CRAFTY_BASE_URL=https://crafty:8443
+  #     - CRAFTY_VERIFY_SSL=${CRAFTY_VERIFY_SSL:-false}
+  #     - HUB_DB_PATH=/app/data/hub.sqlite3
+  #   ports:
+  #     - "127.0.0.1:${HUB_API_PORT:-18080}:8080"
+  #   volumes:
+  #     - ./dev-data/hub:/app/data
+  #   depends_on:
+  #     crafty:
+  #       condition: service_healthy
+  #   healthcheck:
+  #     test:
+  #       - "CMD"
+  #       - "python3"
+  #       - "-c"
+  #       - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=5)"
+  #     interval: 15s
+  #     timeout: 5s
+  #     retries: 5
+  #     start_period: 15s
+  #   networks:
+  #     - minecraft-hub-dev
+  #
+  # web:
+  #   profiles: ["app"]
+  #   build:
+  #     context: ../apps/web
+  #     dockerfile: Dockerfile
+  #   container_name: minecraft-hub-dev-web
+  #   restart: unless-stopped
+  #   environment:
+  #     - VITE_API_BASE_URL=http://127.0.0.1:${HUB_API_PORT:-18080}
+  #   ports:
+  #     - "127.0.0.1:${HUB_WEB_PORT:-15173}:5173"
+  #   depends_on:
+  #     api:
+  #       condition: service_healthy
+  #   networks:
+  #     - minecraft-hub-dev
+
+networks:
+  minecraft-hub-dev:
+    driver: bridge
