@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Menu, RefreshCw, Server } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Menu, Plus, RefreshCw, Server, X } from "lucide-react";
 import {
   ApiError,
   getHealth,
@@ -29,6 +29,7 @@ import { HealthBadge } from "./components/HealthBadge";
 import { LoginView } from "./components/LoginView";
 import { ServerPanel } from "./components/ServerPanel";
 import { Sidebar } from "./components/Sidebar";
+import { CreateServerModal } from "./components/CreateServerModal";
 
 const ACTION_LABELS: Record<ServerAction, string> = {
   start_server: "Comando de inicialização enviado.",
@@ -82,6 +83,12 @@ export function App() {
     text: string;
   } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [lifecycleNotice, setLifecycleNotice] = useState<{
+    text: string;
+    actionLabel?: string;
+    targetServerId?: string;
+  } | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const detailAbortRef = useRef<AbortController | null>(null);
@@ -580,6 +587,58 @@ export function App() {
     }
   }
 
+  async function handleServerCreated(result: { serverId: string; name: string }) {
+    const cameFromEmpty = servers.length === 0 || !selectedServerId;
+    await loadServers();
+    if (cameFromEmpty) {
+      setSelectedServerId(result.serverId);
+      setLifecycleNotice({ text: `Servidor ${result.name} criado.` });
+    } else {
+      setLifecycleNotice({
+        text: `Servidor ${result.name} criado.`,
+        actionLabel: "Abrir servidor",
+        targetServerId: result.serverId,
+      });
+    }
+  }
+
+  async function handleServerCloned(result: {
+    sourceName: string;
+    newServerId: string;
+  }) {
+    await loadServers();
+    setLifecycleNotice({
+      text: `Clone de ${result.sourceName} criado.`,
+      actionLabel: "Abrir clone",
+      targetServerId: result.newServerId,
+    });
+  }
+
+  async function handleServerDeleted(result: {
+    serverId: string;
+    serverName: string;
+    removedFiles: boolean;
+  }) {
+    closeConsoleWs();
+    cancelPendingDetail();
+    setServerDetail(null);
+    setHistory([]);
+    setLogs([]);
+    const list = await listServers().catch(() =>
+      servers.filter((srv) => srv.server_id !== result.serverId),
+    );
+    setServers(list);
+    if (list.length > 0) {
+      const next = list.find((srv) => srv.server_id !== result.serverId) ?? list[0];
+      setSelectedServerId(next.server_id);
+    } else {
+      setSelectedServerId(null);
+    }
+    setLifecycleNotice({
+      text: `Servidor ${result.serverName} removido.`,
+    });
+  }
+
   async function handleRefreshAll() {
     await Promise.all([
       loadHealth(),
@@ -691,6 +750,7 @@ export function App() {
         loggingOut={loggingOut}
         onSelectServer={setSelectedServerId}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onCreateServer={() => setCreateModalOpen(true)}
         onRefresh={() => void handleRefreshAll()}
         onLogout={() => void handleLogout()}
       />
@@ -727,6 +787,40 @@ export function App() {
 
         <main className="flex-1 p-4 sm:p-6">
           <div className="mx-auto max-w-6xl space-y-6">
+            {lifecycleNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
+              >
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <span>{lifecycleNotice.text}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {lifecycleNotice.actionLabel && lifecycleNotice.targetServerId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedServerId(lifecycleNotice.targetServerId!);
+                        setLifecycleNotice(null);
+                      }}
+                      className="btn-press inline-flex min-h-10 items-center rounded-xl bg-emerald-500 px-3.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+                    >
+                      {lifecycleNotice.actionLabel}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Dispensar aviso"
+                    onClick={() => setLifecycleNotice(null)}
+                    className="btn-press inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-emerald-400/25 text-emerald-200 hover:bg-emerald-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
             {craftyDown && (
               <div
                 role="alert"
@@ -781,20 +875,30 @@ export function App() {
               <section className="rounded-2xl border border-dashed border-white/10 bg-[#10131a] p-10 text-center">
                 <Server className="mx-auto h-9 w-9 text-zinc-600" aria-hidden="true" />
                 <h2 className="mt-3 text-base font-semibold text-zinc-100">
-                  Nenhum servidor registrado no Crafty
+                  Nenhum servidor cadastrado
                 </h2>
                 <p className="mx-auto mt-1.5 max-w-md text-sm text-zinc-400">
-                  A instância conectada não retornou servidores Minecraft. Crie
-                  ou importe um servidor no Crafty Controller e atualize a lista.
+                  Crie um novo servidor ou atualize a lista para sincronizar com
+                  o Crafty Controller.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshAll()}
-                  className="btn-press mt-5 inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 text-sm font-medium text-zinc-200 hover:bg-white/[0.08]"
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  <span>Atualizar lista</span>
-                </button>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setCreateModalOpen(true)}
+                    className="btn-press inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Criar servidor</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshAll()}
+                    className="btn-press inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 text-sm font-medium text-zinc-200 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Atualizar lista</span>
+                  </button>
+                </div>
               </section>
             ) : (
               <ServerPanel
@@ -824,12 +928,20 @@ export function App() {
                 onReloadLogs={() => void reloadLogs()}
                 onClearLogs={() => setLogs([])}
                 onSendCommand={handleSendCommand}
+                onServerCloned={(res) => void handleServerCloned(res)}
+                onServerDeleted={(res) => void handleServerDeleted(res)}
                 onUnauthorized={handleUnauthorized}
               />
             )}
           </div>
         </main>
       </div>
+      <CreateServerModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        onCreated={(res) => void handleServerCreated(res)}
+        onUnauthorized={handleUnauthorized}
+      />
     </div>
   );
 }

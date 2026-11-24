@@ -4,6 +4,7 @@ import {
   Boxes,
   Loader2,
   LogOut,
+  Plus,
   RefreshCw,
   Server,
   X,
@@ -22,6 +23,7 @@ interface SidebarProps {
   onRefresh: () => void;
   onLogout: () => void;
   onCloseMobile: () => void;
+  onCreateServer: () => void;
 }
 
 function serverStatusDot(server: ServerSummary): { color: string; label: string } {
@@ -46,6 +48,7 @@ export function Sidebar({
   onRefresh,
   onLogout,
   onCloseMobile,
+  onCreateServer,
 }: SidebarProps) {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -118,6 +121,17 @@ export function Sidebar({
         aria-label="Lista de servidores Minecraft"
         className="flex-1 overflow-y-auto px-3 pb-4"
       >
+        <button
+          type="button"
+          onClick={() => {
+            onCloseMobile();
+            onCreateServer();
+          }}
+          className="btn-press mb-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-100 hover:bg-white/[0.08] sm:min-h-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Novo servidor</span>
+        </button>
         {loading && servers.length === 0 ? (
           <div className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-4 text-xs text-zinc-400">
             <Loader2 className="h-4 w-4 animate-spin text-zinc-400" aria-hidden="true" />

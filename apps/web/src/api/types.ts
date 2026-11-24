@@ -199,3 +199,78 @@ export interface BackupOperationState {
   /** Em restauração (202), aguarda confirmação externa nos logs/status do Crafty. */
   awaitingExternalCheck?: boolean;
 }
+
+export interface CatalogServerType {
+  id: string;
+  versions: string[];
+}
+
+export interface CatalogCategory {
+  id: string;
+  name: string;
+  types: CatalogServerType[];
+}
+
+export type ServerCreateType = "minecraft_java" | "minecraft_bedrock";
+
+export interface ServerCreatePayload {
+  name: string;
+  server_type: ServerCreateType;
+  category?: string;
+  jar_type?: string;
+  version?: string;
+  mem_min_gb?: number;
+  mem_max_gb?: number;
+  port?: number;
+  agree_to_eula?: boolean;
+}
+
+export interface ServerCreatedResult {
+  server_id: string;
+  name: string;
+  server_type: ServerCreateType;
+}
+
+export interface ImportUploadResult {
+  archive_name: string;
+  size: number;
+}
+
+export interface ImportArchiveEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface ImportInspectResult {
+  archive_name: string;
+  internal_path: string;
+  entries: ImportArchiveEntry[];
+}
+
+export interface ServerImportPayload {
+  name: string;
+  archive_name: string;
+  archive_internal_path: string;
+  jarfile: string;
+  mem_min_gb: number;
+  mem_max_gb: number;
+  port: number;
+  agree_to_eula: boolean;
+}
+
+export interface ServerImportResult {
+  server_id: string;
+  name: string;
+  archive_name: string;
+}
+
+export interface ServerCloneResult {
+  source_server_id: string;
+  new_server_id: string;
+}
+
+export interface ServerDeleteResult {
+  server_id: string;
+  removed_files: boolean;
+}

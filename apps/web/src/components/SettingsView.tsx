@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Loader2, RefreshCw, Save, Settings2 } from "lucide-react";
+import { AlertCircle, Copy, Loader2, RefreshCw, Save, Settings2, Trash2 } from "lucide-react";
 import { ApiError } from "../api/client";
 import {
   fileErrorMessage,
@@ -8,12 +8,19 @@ import {
   updateServerConfig,
 } from "../api/files";
 import type { ServerConfigPatch } from "../api/types";
+import { cloneServer, deleteServer, lifecycleErrorMessage } from "../api/servers";
+import { CloneServerModal, DeleteServerModal } from "./ServerLifecycleModals";
 
 const PROPERTIES_PATH = "server.properties";
 
 interface SettingsViewProps {
   serverId: string;
   serverName: string;
+  isRunning?: boolean;
+  serverPort?: number | null;
+  playersOnline?: number | null;
+  onServerCloned?: (result: { sourceName: string; newServerId: string }) => void;
+  onServerDeleted?: (result: { serverId: string; serverName: string; removedFiles: boolean }) => void;
   onUnauthorized: () => void;
 }
 
@@ -72,7 +79,16 @@ function FeedbackBox({ feedback }: { feedback: Feedback }) {
   );
 }
 
-export function SettingsView({ serverId, serverName, onUnauthorized }: SettingsViewProps) {
+export function SettingsView({
+  serverId,
+  serverName,
+  isRunning = false,
+  serverPort = null,
+  playersOnline = null,
+  onServerCloned,
+  onServerDeleted,
+  onUnauthorized,
+}: SettingsViewProps) {
   // --- Configuração do Crafty (PATCH /config): vazio = não alterar ---
   const [name, setName] = useState("");
   const [stopCommand, setStopCommand] = useState("");
@@ -263,6 +279,59 @@ export function SettingsView({ serverId, serverName, onUnauthorized }: SettingsV
     </div>
   );
 
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [cloneError, setCloneError] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  async function handleConfirmClone() {
+    setCloneBusy(true);
+    setCloneError(null);
+    try {
+      const res = await cloneServer(serverId);
+      setCloneOpen(false);
+      onServerCloned?.({ sourceName: serverName, newServerId: res.new_server_id });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        setCloneOpen(false);
+        return;
+      }
+      setCloneError(
+        lifecycleErrorMessage(err, "Não foi possível clonar o servidor."),
+      );
+    } finally {
+      setCloneBusy(false);
+    }
+  }
+
+  async function handleConfirmDelete(removeFiles: boolean) {
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      const res = await deleteServer(serverId, serverName, removeFiles);
+      setDeleteOpen(false);
+      onServerDeleted?.({
+        serverId: res.server_id,
+        serverName,
+        removedFiles: res.removed_files,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        setDeleteOpen(false);
+        return;
+      }
+      setDeleteError(
+        lifecycleErrorMessage(err, "Não foi possível remover o servidor."),
+      );
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6" aria-label={`Configurações de ${serverName}`}>
       <section
@@ -413,6 +482,99 @@ export function SettingsView({ serverId, serverName, onUnauthorized }: SettingsV
           )
         )}
       </section>
+
+      <section
+        aria-label="Gerenciamento do servidor"
+        className="space-y-3"
+      >
+        <h2 className="text-sm font-semibold text-zinc-100">
+          Gerenciamento do servidor
+        </h2>
+
+        <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.07] bg-[#10131a] p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Clonar servidor
+            </h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              Cria uma cópia independente deste servidor com seus arquivos.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={cloneBusy || deleteBusy}
+            onClick={() => {
+              setCloneError(null);
+              setCloneOpen(true);
+            }}
+            className="btn-press inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 hover:bg-white/[0.1] disabled:opacity-45 sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+          >
+            {cloneBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Copy className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{cloneBusy ? "Clonando…" : "Clonar servidor"}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/[0.04] p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-rose-200">
+              Remover servidor
+            </h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              Remove permanentemente este servidor do Crafty Controller.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={cloneBusy || deleteBusy}
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteOpen(true);
+            }}
+            className="btn-press inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-45 sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            <span>Remover servidor</span>
+          </button>
+        </div>
+      </section>
+
+      <CloneServerModal
+        open={cloneOpen}
+        serverId={serverId}
+        serverName={serverName}
+        port={serverPort}
+        isRunning={isRunning}
+        busy={cloneBusy}
+        error={cloneError}
+        onCancel={() => {
+          if (!cloneBusy) {
+            setCloneOpen(false);
+            setCloneError(null);
+          }
+        }}
+        onConfirm={handleConfirmClone}
+      />
+
+      <DeleteServerModal
+        open={deleteOpen}
+        serverId={serverId}
+        serverName={serverName}
+        isRunning={isRunning}
+        playersOnline={playersOnline}
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => {
+          if (!deleteBusy) {
+            setDeleteOpen(false);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }
