@@ -90,7 +90,7 @@ function SparklineCard({
           )}
         </svg>
       </div>
-      <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-500 tabular-nums">
+      <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400 tabular-nums">
         <span>{values.length} amostras</span>
         <span>Pico: {peakLabel}</span>
       </div>
@@ -132,7 +132,7 @@ export function HistoryChart({ history, loading, error }: HistoryChartProps) {
           </h2>
         </div>
         {history.length > 0 && (
-          <span className="text-xs text-zinc-500 tabular-nums">
+          <span className="text-xs text-zinc-400 tabular-nums">
             {history.length} {history.length === 1 ? "ponto" : "pontos"}
           </span>
         )}
@@ -152,7 +152,7 @@ export function HistoryChart({ history, loading, error }: HistoryChartProps) {
           Histórico indisponível no momento.
         </p>
       ) : history.length === 0 ? (
-        <p className="mt-3 text-xs text-zinc-500">
+        <p className="mt-3 text-xs text-zinc-400">
           Sem pontos históricos disponíveis ainda.
         </p>
       ) : (
@@ -170,7 +170,7 @@ export function HistoryChart({ history, loading, error }: HistoryChartProps) {
                 : "—"
             }
             peakLabel={cpuPeak !== null ? `${cpuPeak.toFixed(1)}%` : "—"}
-            icon={<Cpu className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />}
+            icon={<Cpu className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />}
           />
           <SparklineCard
             title="Memória RAM"
@@ -185,7 +185,7 @@ export function HistoryChart({ history, loading, error }: HistoryChartProps) {
                 : "—"
             }
             peakLabel={ramPeak !== null ? `${ramPeak.toFixed(1)}%` : "—"}
-            icon={<HardDrive className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />}
+            icon={<HardDrive className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />}
           />
           <SparklineCard
             title="Jogadores"
@@ -200,7 +200,7 @@ export function HistoryChart({ history, loading, error }: HistoryChartProps) {
                 : "—"
             }
             peakLabel={playerPeak !== null ? String(playerPeak) : "—"}
-            icon={<Users className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />}
+            icon={<Users className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />}
           />
         </div>
       )}

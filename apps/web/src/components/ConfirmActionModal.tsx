@@ -13,6 +13,9 @@ interface ConfirmActionModalProps {
   onConfirm: () => void;
 }
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]";
+
 export function ConfirmActionModal({
   open,
   action,
@@ -23,45 +26,61 @@ export function ConfirmActionModal({
   onCancel,
   onConfirm,
 }: ConfirmActionModalProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    cancelBtnRef.current?.focus();
-
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        onCancel();
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && action) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
+      if (typeof dialog.showModal === "function") {
+        if (!dialog.open) dialog.showModal();
+      } else {
+        dialog.setAttribute("open", "");
+      }
+      cancelBtnRef.current?.focus();
+    } else {
+      if (typeof dialog.close === "function") {
+        if (dialog.open) dialog.close();
+      } else {
+        dialog.removeAttribute("open");
+      }
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+        previousFocusRef.current = null;
       }
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onCancel]);
+  }, [open, action]);
 
   if (!open || !action) return null;
 
   const isStop = action === "stop_server";
-  const title = isStop ? "Confirmar parada do servidor" : "Confirmar reinicialização";
+  const title = isStop
+    ? "Confirmar parada do servidor"
+    : "Confirmar reinicialização";
   const description = isStop
     ? `Você está prestes a parar o servidor "${serverName}". Jogadores conectados serão desconectados imediatamente.`
     : `Você está prestes a reiniciar o servidor "${serverName}". Jogadores conectados serão desconectados temporariamente.`;
   const confirmLabel = isStop ? "Parar servidor" : "Reiniciar servidor";
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-      onClick={() => {
+    <dialog
+      ref={dialogRef}
+      aria-modal="true"
+      aria-labelledby="confirm-action-title"
+      aria-describedby="confirm-action-desc"
+      onCancel={(e) => {
+        e.preventDefault();
         if (!busy) onCancel();
       }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current && !busy) onCancel();
+      }}
+      className="hub-dialog"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-action-title"
-        aria-describedby="confirm-action-desc"
-        className="modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#121620] p-6 shadow-2xl shadow-black/60"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#141822] p-6 shadow-2xl shadow-black/60">
         <div className="flex items-start gap-3.5">
           <div
             className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
@@ -91,7 +110,9 @@ export function ConfirmActionModal({
         <div className="mt-4 rounded-xl border border-white/[0.07] bg-[#090b0f] px-3.5 py-2.5 text-xs text-zinc-400">
           <div className="flex items-center justify-between gap-2">
             <span>Servidor</span>
-            <span className="truncate font-medium text-zinc-200">{serverName}</span>
+            <span className="truncate font-medium text-zinc-200">
+              {serverName}
+            </span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-2">
             <span>ID</span>
@@ -111,7 +132,7 @@ export function ConfirmActionModal({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="btn-press inline-flex h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] px-4 text-sm font-medium text-zinc-200 hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:opacity-50"
+            className={`btn-press inline-flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-4 text-sm font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50 ${FOCUS_RING}`}
           >
             Cancelar
           </button>
@@ -119,11 +140,11 @@ export function ConfirmActionModal({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+            className={`btn-press inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
               isStop
-                ? "bg-rose-600 text-white hover:bg-rose-500 focus-visible:ring-rose-400"
-                : "bg-amber-500 text-zinc-950 hover:bg-amber-400 focus-visible:ring-amber-300"
-            }`}
+                ? "bg-rose-600 text-white hover:bg-rose-500"
+                : "bg-amber-500 text-zinc-950 hover:bg-amber-400"
+            } ${FOCUS_RING}`}
           >
             {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -132,10 +153,10 @@ export function ConfirmActionModal({
             ) : (
               <RotateCw className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{busy ? "Executando..." : confirmLabel}</span>
+            <span>{busy ? "Executando…" : confirmLabel}</span>
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

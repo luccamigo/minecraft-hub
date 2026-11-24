@@ -15,7 +15,7 @@ export function HealthBadge({ health, loading, error }: HealthBadgeProps) {
         className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-400"
       >
         <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" aria-hidden="true" />
-        <span>Verificando Crafty...</span>
+        <span>Verificando Crafty…</span>
       </div>
     );
   }
@@ -40,7 +40,7 @@ export function HealthBadge({ health, loading, error }: HealthBadgeProps) {
         title={health.detail ?? "Conexão ativa com o Crafty Controller"}
         className="inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300"
       >
-        <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]" aria-hidden="true" />
+        <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
         <span>Crafty conectado</span>
       </div>
     );
