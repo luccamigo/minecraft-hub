@@ -1,4 +1,4 @@
-﻿import os
+import os
 from dataclasses import dataclass
 
 
@@ -9,6 +9,7 @@ class Settings:
     cookie_secure: bool
     session_ttl_seconds: int
     cors_origins: tuple[str, ...]
+    hub_db_path: str = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hub.sqlite3")
 
 
 def load_settings() -> Settings:
@@ -20,4 +21,8 @@ def load_settings() -> Settings:
         cookie_secure=os.getenv("HUB_COOKIE_SECURE", "false").lower() == "true",
         session_ttl_seconds=int(os.getenv("HUB_SESSION_TTL_SECONDS", "28800")),
         cors_origins=origins,
+        hub_db_path=os.getenv(
+            "HUB_DB_PATH",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hub.sqlite3"),
+        ),
     )

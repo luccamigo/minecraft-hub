@@ -34,6 +34,9 @@ from app.crafty_client import (
     validate_import_zip_name,
     validate_webhook_url,
 )
+from app.hub_store import HubStore
+from app.modrinth_client import ModrinthClient
+from app.mods_routes import build_mods_router
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
 
 SESSION_COOKIE = "mchub_session"
@@ -676,12 +679,16 @@ def create_app(
     login_limiter: LoginRateLimiter | None = None,
     ws_connector: WsConnector | None = None,
     ws_session_check_interval: float = 5.0,
+    hub_store: HubStore | None = None,
+    modrinth_client: ModrinthClient | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     crafty = crafty_client or CraftyClient(cfg.crafty_base_url, verify_tls=cfg.crafty_verify_tls)
     sessions = session_store or SessionStore(ttl_seconds=cfg.session_ttl_seconds)
     limiter = login_limiter or LoginRateLimiter(max_attempts=5, window_seconds=60)
     connector = ws_connector or _default_ws_connector
+    store = hub_store or HubStore(cfg.hub_db_path)
+    modrinth = modrinth_client or ModrinthClient()
     allowed_origins = set(cfg.cors_origins)
     active_ws_by_session: dict[str, set[WebSocket]] = {}
 
@@ -2164,6 +2171,15 @@ def create_app(
                 if not bucket:
                     active_ws_by_session.pop(session_id, None)
 
+    app.include_router(
+        build_mods_router(
+            crafty=crafty,
+            hub_store=store,
+            modrinth=modrinth,
+            require_session=require_session,
+            validate_server_id=validate_server_id,
+        )
+    )
     return app
 
 
