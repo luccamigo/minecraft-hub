@@ -25,9 +25,14 @@ from app.crafty_client import (
     sanitize_log_line,
     validate_backup_filename,
     validate_entry_name,
+    CRAFTY_PERMISSIONS_ORDER,
+    SERVER_PERMISSIONS_ORDER,
+    WEBHOOK_PROVIDERS,
+    WEBHOOK_TRIGGERS,
     validate_import_jarfile,
     validate_import_zip_file,
     validate_import_zip_name,
+    validate_webhook_url,
 )
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
 
@@ -106,6 +111,248 @@ def _validate_server_name(value: str) -> str:
     if len(value) < 2 or any(ch in _SERVER_NAME_FORBIDDEN for ch in value):
         raise ValueError("Nome do servidor deve ter ao menos 2 caracteres e não pode conter '/', '\\' ou '#'.")
     return value
+
+
+_TIME_HHMM_RE = re.compile(r"^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$")
+_COLOR_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,20}$")
+_ROLE_NAME_RE = re.compile(r"^[^,\[\]]{1,64}$")
+_PERM_MASK_RE = re.compile(r"^[01]{8}$")
+
+
+class TaskCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    action: Literal["start_server", "stop_server", "restart_server", "backup_server", "command"]
+    interval_type: Literal["minutes", "hours", "days", "reaction", ""]
+    interval: int = Field(default=1, ge=0, le=100000)
+    start_time: str = Field(default="00:00", max_length=5)
+    cron_string: str = Field(default="", max_length=64)
+    command: str | None = Field(default=None, max_length=1024)
+    action_id: str | None = Field(default=None, max_length=64)
+    parent: int | None = Field(default=None, ge=1)
+    delay: int = Field(default=0, ge=0, le=86400)
+    enabled: bool = True
+    one_time: bool = False
+
+    @field_validator("name", "cron_string")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        return _no_control_chars(value).strip()
+
+    @field_validator("command")
+    @classmethod
+    def _clean_cmd(cls, value: str | None) -> str | None:
+        return None if value is None else _no_control_chars(value).strip()
+
+    @field_validator("start_time")
+    @classmethod
+    def _time_ok(cls, value: str) -> str:
+        if not _TIME_HHMM_RE.fullmatch(value):
+            raise ValueError("start_time deve estar no formato HH:MM.")
+        return value
+
+
+class TaskUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    action: Literal["start_server", "stop_server", "restart_server", "backup_server", "command"] | None = None
+    interval_type: Literal["minutes", "hours", "days", "reaction", ""] | None = None
+    interval: int | None = Field(default=None, ge=0, le=100000)
+    start_time: str | None = Field(default=None, max_length=5)
+    cron_string: str | None = Field(default=None, max_length=64)
+    command: str | None = Field(default=None, max_length=1024)
+    action_id: str | None = Field(default=None, max_length=64)
+    parent: int | None = Field(default=None, ge=1)
+    delay: int | None = Field(default=None, ge=0, le=86400)
+    enabled: bool | None = None
+    one_time: bool | None = None
+
+    @field_validator("name", "cron_string", "command")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return None if value is None else _no_control_chars(value).strip()
+
+    @field_validator("start_time")
+    @classmethod
+    def _time_opt(cls, value: str | None) -> str | None:
+        if value is not None and not _TIME_HHMM_RE.fullmatch(value):
+            raise ValueError("start_time deve estar no formato HH:MM.")
+        return value
+
+
+class WebhookCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    webhook_type: Literal["Discord", "Mattermost", "Slack", "Teams"]
+    name: str = Field(min_length=1, max_length=64)
+    url: str = Field(min_length=8, max_length=2048)
+    bot_name: str = Field(default="Minecraft Hub", min_length=1, max_length=64)
+    trigger: list[Literal["start_server", "stop_server", "crash_detected", "backup_server", "jar_update", "send_command", "kill"]] = Field(min_length=1)
+    body: str = Field(default="", max_length=2000)
+    color: str = Field(default="#005cd1", max_length=7)
+    enabled: bool = True
+
+    @field_validator("name", "bot_name")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        val = _no_control_chars(value).strip()
+        if not val:
+            raise ValueError("Campo obrigatório.")
+        return val
+
+    @field_validator("color")
+    @classmethod
+    def _color_ok(cls, value: str) -> str:
+        if not _COLOR_HEX_RE.fullmatch(value):
+            raise ValueError("Cor deve estar no formato hexadecimal #RRGGBB.")
+        return value
+
+
+class WebhookUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    webhook_type: Literal["Discord", "Mattermost", "Slack", "Teams"] | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    url: str | None = Field(default=None, max_length=2048)
+    bot_name: str | None = Field(default=None, min_length=1, max_length=64)
+    trigger: list[Literal["start_server", "stop_server", "crash_detected", "backup_server", "jar_update", "send_command", "kill"]] | None = Field(default=None, min_length=1)
+    body: str | None = Field(default=None, max_length=2000)
+    color: str | None = Field(default=None, max_length=7)
+    enabled: bool | None = None
+
+    @field_validator("name", "bot_name")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        val = _no_control_chars(value).strip()
+        if not val:
+            raise ValueError("Campo não pode ser composto apenas de espaços.")
+        return val
+
+    @field_validator("color")
+    @classmethod
+    def _color_opt(cls, value: str | None) -> str | None:
+        if value is not None and not _COLOR_HEX_RE.fullmatch(value):
+            raise ValueError("Cor deve estar no formato hexadecimal #RRGGBB.")
+        return value
+
+
+class UserCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=2, max_length=20)
+    password: str = Field(min_length=8, max_length=128)
+    email: str | None = Field(default=None, max_length=128)
+    enabled: bool = True
+    superuser: bool = False
+    lang: str = Field(default="en_EN", min_length=2, max_length=10)
+    roles: list[int] = Field(default_factory=list, max_length=50)
+    permissions: list[Literal["SERVER_CREATION", "USER_CONFIG", "ROLES_CONFIG"]] = Field(default_factory=list)
+
+    @field_validator("username")
+    @classmethod
+    def _user_ok(cls, value: str) -> str:
+        value = value.strip()
+        if not _USERNAME_RE.fullmatch(value):
+            raise ValueError("username deve ter 2 a 20 caracteres alfanuméricos, '.', '_' ou '-'.")
+        return value
+
+
+class UserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str | None = Field(default=None, min_length=2, max_length=20)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    email: str | None = Field(default=None, max_length=128)
+    enabled: bool | None = None
+    superuser: bool | None = None
+    lang: str | None = Field(default=None, min_length=2, max_length=10)
+    roles: list[int] | None = Field(default=None, max_length=50)
+    permissions: list[Literal["SERVER_CREATION", "USER_CONFIG", "ROLES_CONFIG"]] | None = None
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _empty_password_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value == "":
+            return None
+        return value
+
+    @field_validator("username")
+    @classmethod
+    def _user_opt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not _USERNAME_RE.fullmatch(value):
+            raise ValueError("username deve ter 2 a 20 caracteres alfanuméricos, '.', '_' ou '-'.")
+        return value
+
+
+class UserDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    confirm_username: str = Field(min_length=1, max_length=64)
+
+
+class RoleServerGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    server_id: str = Field(min_length=36, max_length=36)
+    permissions: str = Field(min_length=8, max_length=8)
+
+    @field_validator("server_id")
+    @classmethod
+    def _sid_ok(cls, value: str) -> str:
+        parsed = uuid.UUID(value)
+        if str(parsed) != value.lower():
+            raise ValueError("server_id deve ser UUID canônico.")
+        return value.lower()
+
+    @field_validator("permissions")
+    @classmethod
+    def _mask_ok(cls, value: str) -> str:
+        if not _PERM_MASK_RE.fullmatch(value):
+            raise ValueError("permissions deve ter 8 bits ('0' ou '1').")
+        return value
+
+
+class RoleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    servers: list[RoleServerGrant] = Field(default_factory=list, max_length=200)
+    mfa_required: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def _rname_ok(cls, value: str) -> str:
+        val = _no_control_chars(value).strip()
+        if not _ROLE_NAME_RE.fullmatch(val):
+            raise ValueError("Nome do papel inválido.")
+        return val
+
+
+class RoleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    servers: list[RoleServerGrant] | None = Field(default=None, max_length=200)
+    mfa_required: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _rname_opt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        val = _no_control_chars(value).strip()
+        if not _ROLE_NAME_RE.fullmatch(val):
+            raise ValueError("Nome do papel inválido.")
+        return val
 
 
 class ServerCreateRequest(BaseModel):
@@ -340,6 +587,29 @@ _BACKUP_OWN_CODES = frozenset(
         "INVALID_CRAFTY_RESPONSE",
     }
 )
+
+
+def _raise_admin_error(exc: CraftyError, default_msg: str) -> None:
+    status, code = exc.status_code, exc.code
+    if status == 401:
+        msg = "Sessão inválida ou expirada."
+    elif status == 403:
+        msg = "Sem permissão para acessar ou alterar este recurso administrativo."
+    elif status == 404:
+        msg = "Recurso não encontrado."
+    elif status == 409:
+        msg = "Conflito: já existe um registro com esses dados."
+    elif status == 400 and code in ("INVALID_URL", "SSRF_BLOCKED"):
+        msg = exc.detail
+    elif status == 413:
+        msg = "Resposta excedeu o limite máximo permitido."
+    elif status == 503 and code == "CRAFTY_UNREACHABLE":
+        msg = "Não foi possível conectar ao Crafty."
+    elif status >= 500:
+        status, msg = 502, default_msg
+    else:
+        msg = default_msg
+    raise HTTPException(status_code=status, detail=msg) from exc
 
 
 def _raise_server_lifecycle_error(exc: CraftyError, default_msg: str) -> None:
@@ -1268,6 +1538,462 @@ def create_app(
             "in_place": payload.in_place,
             "message": "Restauração iniciada no Crafty. O Crafty não informa o resultado final pela API; confirme no servidor antes de considerar concluída.",
         }
+
+    # ------------------------------------------------------------ CP-10: tarefas agendadas
+    def _validate_positive_id(value: int, label: str) -> int:
+        if value < 1:
+            raise HTTPException(status_code=400, detail=f"Identificador de {label} inválido.")
+        return value
+
+    def _check_task_invariants(
+        *,
+        action: str,
+        command: str | None,
+        interval_type: str,
+        interval: int,
+        cron_string: str,
+        parent: int | None,
+    ) -> None:
+        if action == "command" and not (command or "").strip():
+            raise HTTPException(status_code=422, detail="Informe o comando quando action='command'.")
+        if interval_type == "" and not (cron_string or "").strip():
+            raise HTTPException(status_code=422, detail="Informe cron_string para tarefas do tipo cron.")
+        if interval_type in ("minutes", "hours", "days") and interval < 1:
+            raise HTTPException(status_code=422, detail="interval deve ser >= 1 para tarefas por intervalo.")
+        if interval_type == "reaction" and parent is None:
+            raise HTTPException(status_code=422, detail="Informe parent para tarefas encadeadas (reaction).")
+
+    def _validate_task_rules(payload: TaskCreateRequest) -> dict[str, Any]:
+        _check_task_invariants(
+            action=payload.action,
+            command=payload.command,
+            interval_type=payload.interval_type,
+            interval=payload.interval,
+            cron_string=payload.cron_string,
+            parent=payload.parent,
+        )
+        body: dict[str, Any] = {
+            "name": payload.name,
+            "enabled": payload.enabled,
+            "action": payload.action,
+            "interval": payload.interval,
+            "interval_type": payload.interval_type,
+            "start_time": payload.start_time,
+            "command": payload.command,
+            "one_time": payload.one_time,
+            "cron_string": payload.cron_string,
+            "parent": payload.parent,
+            "delay": payload.delay,
+        }
+        if payload.action_id:
+            body["action_id"] = validate_backup_id(payload.action_id)
+        return body
+
+    @app.get("/api/servers/{server_id}/tasks")
+    async def list_server_tasks(server_id: str, session: SessionRecord = Depends(require_session)) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            tasks = await crafty.list_server_tasks(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível listar as tarefas agendadas.")
+        return {"server_id": sid, "tasks": tasks}
+
+    @app.post("/api/servers/{server_id}/tasks", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_server_task(
+        server_id: str,
+        payload: TaskCreateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        body = _validate_task_rules(payload)
+        try:
+            if body.get("parent") is not None:
+                await crafty.get_server_task(session.crafty_token, sid, int(body["parent"]))
+            tid = await crafty.create_server_task(session.crafty_token, sid, body)
+            task = await crafty.get_server_task(session.crafty_token, sid, tid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível criar a tarefa agendada.")
+        return {"status": "ok", "server_id": sid, "task_id": tid, "task": task}
+
+    @app.patch("/api/servers/{server_id}/tasks/{task_id}", dependencies=[Depends(verify_csrf)])
+    async def update_server_task(
+        server_id: str,
+        task_id: int,
+        payload: TaskUpdateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        tid = _validate_positive_id(task_id, "tarefa")
+        changes = payload.model_dump(exclude_unset=True)
+        if not changes:
+            raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar a tarefa.")
+        if changes.get("action_id"):
+            changes["action_id"] = validate_backup_id(changes["action_id"])
+        if changes.get("parent") == tid:
+            raise HTTPException(status_code=422, detail="Uma tarefa não pode referenciar a si mesma como parent.")
+        try:
+            current = await crafty.get_server_task(session.crafty_token, sid, tid)
+            merged = {**current, **changes}
+            _check_task_invariants(
+                action=str(merged.get("action") or ""),
+                command=merged.get("command"),
+                interval_type=str(merged.get("interval_type") or ""),
+                interval=int(merged.get("interval") or 0),
+                cron_string=str(merged.get("cron_string") or ""),
+                parent=merged.get("parent"),
+            )
+            if changes.get("parent") is not None:
+                await crafty.get_server_task(session.crafty_token, sid, int(changes["parent"]))
+            await crafty.update_server_task(session.crafty_token, sid, tid, changes)
+            updated = await crafty.get_server_task(session.crafty_token, sid, tid)
+        except HTTPException:
+            raise
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível atualizar a tarefa agendada.")
+        return {"status": "ok", "server_id": sid, "task_id": tid, "task": updated}
+
+    @app.delete("/api/servers/{server_id}/tasks/{task_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_server_task(
+        server_id: str,
+        task_id: int,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        tid = _validate_positive_id(task_id, "tarefa")
+        try:
+            await crafty.get_server_task(session.crafty_token, sid, tid)
+            await crafty.delete_server_task(session.crafty_token, sid, tid)
+            remaining = await crafty.list_server_tasks(session.crafty_token, sid)
+            if any(t["schedule_id"] == tid for t in remaining):
+                raise CraftyError(502, "TASK_NOT_DELETED", "O Crafty não removeu a tarefa agendada.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível excluir a tarefa agendada.")
+        return {"status": "ok", "server_id": sid, "task_id": tid}
+
+    # ------------------------------------------------------------ CP-12: webhooks por servidor
+    @app.get("/api/servers/{server_id}/webhooks")
+    async def list_server_webhooks(server_id: str, session: SessionRecord = Depends(require_session)) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            webhooks = await crafty.list_server_webhooks(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível listar os webhooks do servidor.")
+        return {
+            "server_id": sid,
+            "providers": list(WEBHOOK_PROVIDERS),
+            "triggers": list(WEBHOOK_TRIGGERS),
+            "webhooks": webhooks,
+        }
+
+    @app.post("/api/servers/{server_id}/webhooks", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_server_webhook(
+        server_id: str,
+        payload: WebhookCreateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            safe_url = validate_webhook_url(payload.url)
+            body = {
+                "webhook_type": payload.webhook_type,
+                "name": payload.name,
+                "url": safe_url,
+                "bot_name": payload.bot_name,
+                "trigger": payload.trigger,
+                "body": payload.body,
+                "color": payload.color,
+                "enabled": payload.enabled,
+            }
+            wid = await crafty.create_server_webhook(session.crafty_token, sid, body)
+            all_wh = await crafty.list_server_webhooks(session.crafty_token, sid)
+            created = next((w for w in all_wh if w["webhook_id"] == wid), None)
+            if created is None:
+                raise CraftyError(502, "WEBHOOK_NOT_CREATED", "O Crafty respondeu sem criar o webhook.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível criar o webhook.")
+        return {"status": "ok", "server_id": sid, "webhook_id": wid, "webhook": created}
+
+    @app.patch("/api/servers/{server_id}/webhooks/{webhook_id}", dependencies=[Depends(verify_csrf)])
+    async def update_server_webhook(
+        server_id: str,
+        webhook_id: int,
+        payload: WebhookUpdateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        wid = _validate_positive_id(webhook_id, "webhook")
+        changes = payload.model_dump(exclude_unset=True)
+        # URL vazia na edicao significa manter a URL atual (segredo mascarado)
+        if "url" in changes and (changes["url"] is None or not str(changes["url"]).strip()):
+            changes.pop("url")
+        if not changes:
+            raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar o webhook.")
+        try:
+            if "url" in changes:
+                changes["url"] = validate_webhook_url(changes["url"])
+            existing = await crafty.list_server_webhooks(session.crafty_token, sid)
+            if not any(w["webhook_id"] == wid for w in existing):
+                raise CraftyError(404, "NOT_FOUND", "Webhook não encontrado.")
+            await crafty.update_server_webhook(session.crafty_token, sid, wid, changes)
+            after = await crafty.list_server_webhooks(session.crafty_token, sid)
+            updated = next((w for w in after if w["webhook_id"] == wid), None)
+            if updated is None:
+                raise CraftyError(502, "WEBHOOK_NOT_UPDATED", "Não foi possível confirmar a atualização do webhook.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível atualizar o webhook.")
+        return {"status": "ok", "server_id": sid, "webhook_id": wid, "webhook": updated}
+
+    @app.post("/api/servers/{server_id}/webhooks/{webhook_id}/test", dependencies=[Depends(verify_csrf)])
+    async def test_server_webhook(
+        server_id: str,
+        webhook_id: int,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        wid = _validate_positive_id(webhook_id, "webhook")
+        try:
+            existing = await crafty.list_server_webhooks(session.crafty_token, sid)
+            if not any(w["webhook_id"] == wid for w in existing):
+                raise CraftyError(404, "NOT_FOUND", "Webhook não encontrado.")
+            await crafty.test_server_webhook(session.crafty_token, sid, wid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Falha ao testar o webhook no Crafty.")
+        return {"status": "ok", "server_id": sid, "webhook_id": wid, "message": "Teste de webhook enviado pelo Crafty."}
+
+    @app.delete("/api/servers/{server_id}/webhooks/{webhook_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_server_webhook(
+        server_id: str,
+        webhook_id: int,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        wid = _validate_positive_id(webhook_id, "webhook")
+        try:
+            existing = await crafty.list_server_webhooks(session.crafty_token, sid)
+            if not any(w["webhook_id"] == wid for w in existing):
+                raise CraftyError(404, "NOT_FOUND", "Webhook não encontrado.")
+            await crafty.delete_server_webhook(session.crafty_token, sid, wid)
+            after = await crafty.list_server_webhooks(session.crafty_token, sid)
+            if any(w["webhook_id"] == wid for w in after):
+                raise CraftyError(502, "WEBHOOK_NOT_DELETED", "O Crafty não removeu o webhook.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível excluir o webhook.")
+        return {"status": "ok", "server_id": sid, "webhook_id": wid}
+
+    # ------------------------------------------------------------ CP-11 (servidor) e CP-14 (publico)
+    @app.get("/api/servers/{server_id}/users")
+    async def list_server_authorized_users(
+        server_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            user_ids = await crafty.list_server_users(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível listar os usuários com acesso ao servidor.")
+        return {"server_id": sid, "user_ids": user_ids}
+
+    @app.get("/api/servers/{server_id}/public")
+    async def get_server_public_profile(
+        server_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            profile = await crafty.get_server_public(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível obter o perfil público do servidor.")
+        return {"server": profile}
+
+    # ------------------------------------------------------------ CP-11: usuarios e papeis (global)
+    @app.get("/api/admin/users")
+    async def list_admin_users(session: SessionRecord = Depends(require_session)) -> dict:
+        try:
+            users = await crafty.list_users(session.crafty_token)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível listar os usuários.")
+        return {"users": users}
+
+    @app.get("/api/admin/users/{user_id}")
+    async def get_admin_user(user_id: int, session: SessionRecord = Depends(require_session)) -> dict:
+        uid = _validate_positive_id(user_id, "usuário")
+        try:
+            user = await crafty.get_user(session.crafty_token, uid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível ler os dados do usuário.")
+        return {"user": user}
+
+    @app.post("/api/admin/users", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_admin_user(
+        payload: UserCreateRequest, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        body: dict[str, Any] = {
+            "username": payload.username,
+            "password": payload.password,
+            "enabled": payload.enabled,
+            "superuser": payload.superuser,
+            "lang": payload.lang,
+            "roles": payload.roles,
+        }
+        if payload.email:
+            body["email"] = payload.email
+        if payload.permissions:
+            body["permissions"] = [{"name": p, "quantity": 0} for p in payload.permissions]
+        try:
+            uid = await crafty.create_user(session.crafty_token, body)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível criar o usuário.")
+        return {"status": "ok", "user_id": uid, "username": payload.username}
+
+    @app.patch("/api/admin/users/{user_id}", dependencies=[Depends(verify_csrf)])
+    async def update_admin_user(
+        user_id: int,
+        payload: UserUpdateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        uid = _validate_positive_id(user_id, "usuário")
+        changes = payload.model_dump(exclude_unset=True)
+        if "password" in changes and not changes["password"]:
+            changes.pop("password")
+        if not changes:
+            raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar o usuário.")
+        if "permissions" in changes and changes["permissions"] is not None:
+            changes["permissions"] = [{"name": p, "quantity": 0} for p in changes["permissions"]]
+        try:
+            await crafty.get_user(session.crafty_token, uid)
+            await crafty.update_user(session.crafty_token, uid, changes)
+            updated = await crafty.get_user(session.crafty_token, uid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível atualizar o usuário.")
+        return {"status": "ok", "user": updated}
+
+    @app.delete("/api/admin/users/{user_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_admin_user(
+        user_id: int,
+        payload: UserDeleteRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        uid = _validate_positive_id(user_id, "usuário")
+        if not payload.confirm:
+            raise HTTPException(
+                status_code=400, detail="Confirmação explícita obrigatória para remover o usuário (confirm=true)."
+            )
+        try:
+            me = await crafty.get_me(session.crafty_token)
+            me_uid = str(me.get("user_id") or "").strip()
+            if me_uid == str(uid):
+                raise HTTPException(status_code=400, detail="Você não pode remover sua própria conta ativa.")
+            target = await crafty.get_user(session.crafty_token, uid)
+            me_username = str(me.get("username") or "").strip().lower()
+            if me_username and me_username == str(target.get("username") or "").strip().lower():
+                raise HTTPException(status_code=400, detail="Você não pode remover sua própria conta ativa.")
+        except HTTPException:
+            raise
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível localizar o usuário para remoção.")
+        if payload.confirm_username != target["username"]:
+            raise HTTPException(
+                status_code=400, detail="Confirmação de nome inválida: informe exatamente o nome do usuário."
+            )
+        try:
+            await crafty.delete_user(session.crafty_token, uid)
+            remaining = await crafty.list_users(session.crafty_token)
+            if any(u["user_id"] == uid for u in remaining):
+                raise CraftyError(502, "USER_NOT_DELETED", "O Crafty respondeu sem remover o usuário.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível remover o usuário.")
+        return {"status": "ok", "user_id": uid, "username": target["username"]}
+
+    @app.get("/api/admin/roles")
+    async def list_admin_roles(session: SessionRecord = Depends(require_session)) -> dict:
+        try:
+            roles = await crafty.list_roles(session.crafty_token)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível listar os papéis.")
+        return {
+            "roles": roles,
+            "server_permissions": list(SERVER_PERMISSIONS_ORDER),
+            "crafty_permissions": list(CRAFTY_PERMISSIONS_ORDER),
+        }
+
+    @app.get("/api/admin/roles/{role_id}")
+    async def get_admin_role(role_id: int, session: SessionRecord = Depends(require_session)) -> dict:
+        rid = _validate_positive_id(role_id, "papel")
+        try:
+            role = await crafty.get_role(session.crafty_token, rid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível ler o papel.")
+        return {"role": role}
+
+    @app.post("/api/admin/roles", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_admin_role(
+        payload: RoleCreateRequest, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        body = {
+            "name": payload.name,
+            "servers": [s.model_dump() for s in payload.servers],
+            "mfa_required": payload.mfa_required,
+        }
+        try:
+            rid = await crafty.create_role(session.crafty_token, body)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível criar o papel.")
+        return {"status": "ok", "role_id": rid, "name": payload.name}
+
+    @app.patch("/api/admin/roles/{role_id}", dependencies=[Depends(verify_csrf)])
+    async def update_admin_role(
+        role_id: int,
+        payload: RoleUpdateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        rid = _validate_positive_id(role_id, "papel")
+        changes = payload.model_dump(exclude_unset=True)
+        if not changes:
+            raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar o papel.")
+        try:
+            await crafty.get_role(session.crafty_token, rid)
+            await crafty.update_role(session.crafty_token, rid, changes)
+            updated = await crafty.get_role(session.crafty_token, rid)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível atualizar o papel.")
+        return {"status": "ok", "role": updated}
+
+    @app.delete("/api/admin/roles/{role_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_admin_role(role_id: int, session: SessionRecord = Depends(require_session)) -> dict:
+        rid = _validate_positive_id(role_id, "papel")
+        try:
+            await crafty.get_role(session.crafty_token, rid)
+            await crafty.delete_role(session.crafty_token, rid)
+            remaining = await crafty.list_roles(session.crafty_token)
+            if any(r["role_id"] == rid for r in remaining):
+                raise CraftyError(502, "ROLE_NOT_DELETED", "O Crafty respondeu sem remover o papel.")
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível excluir o papel.")
+        return {"status": "ok", "role_id": rid}
+
+    # ------------------------------------------------------------ CP-13: host stats e logs de auditoria
+    @app.get("/api/admin/host/stats")
+    async def get_admin_host_stats(session: SessionRecord = Depends(require_session)) -> dict:
+        try:
+            stats = await crafty.get_host_stats(session.crafty_token)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível obter as métricas do host.")
+        return {"stats": stats}
+
+    @app.get("/api/admin/logs/{log_type}")
+    async def get_admin_logs(
+        log_type: str,
+        limit: int = Query(default=200, ge=1, le=500),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        if log_type != "audit":
+            raise HTTPException(
+                status_code=400,
+                detail="Fonte de log não suportada pelo Crafty 4.9.0 (disponível apenas: 'audit').",
+            )
+        try:
+            entries = await crafty.get_audit_logs(session.crafty_token, limit=limit)
+        except CraftyError as exc:
+            _raise_admin_error(exc, "Não foi possível carregar os logs de auditoria.")
+        return {"log_type": "audit", "supported_sources": ["audit"], "entries": entries}
 
     @app.post("/api/servers/{server_id}/action/{action}", dependencies=[Depends(verify_csrf)])
     async def server_action(
