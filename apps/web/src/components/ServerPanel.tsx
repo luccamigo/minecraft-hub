@@ -57,6 +57,8 @@ interface ServerPanelProps {
   onReloadLogs: () => void;
   onClearLogs: () => void;
   onSendCommand: (command: string) => Promise<boolean>;
+  onServerCloned?: (result: { sourceName: string; newServerId: string }) => void;
+  onServerDeleted?: (result: { serverId: string; serverName: string; removedFiles: boolean }) => void;
   onUnauthorized: () => void;
 }
 
@@ -140,6 +142,8 @@ export function ServerPanel({
   onReloadLogs,
   onClearLogs,
   onSendCommand,
+  onServerCloned,
+  onServerDeleted,
   onUnauthorized,
 }: ServerPanelProps) {
   const [activeTab, setActiveTab] = useState<ServerTab>("dashboard");
@@ -567,6 +571,11 @@ export function ServerPanel({
           key={serverId}
           serverId={serverId}
           serverName={serverName}
+          isRunning={isRunning}
+          serverPort={metrics?.port ?? selectedSummary.server_port ?? null}
+          playersOnline={metrics?.playersOnline ?? null}
+          onServerCloned={onServerCloned}
+          onServerDeleted={onServerDeleted}
           onUnauthorized={onUnauthorized}
         />
       ) : (

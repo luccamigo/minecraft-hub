@@ -343,7 +343,7 @@ describe("Minecraft Hub — Fase 1 (testes simulados com contrato real do BFF)",
 
     expect(
       await screen.findByRole("heading", {
-        name: "Nenhum servidor registrado no Crafty",
+        name: "Nenhum servidor cadastrado",
       }),
     ).toBeInTheDocument();
     expect(screen.getByText("Servidores (0)")).toBeInTheDocument();
