@@ -37,6 +37,8 @@ class FakeCrafty:
         self.file_calls: list[tuple[str, str, str]] = []
         self.config_patches: list[dict] = []
         self.epoch = 1000.0
+        self.absolute_paths = False
+        self.download_override: tuple[bytes, str] | None = None
         self.logs = [
             '<span class="x">[INFO]</span> disse &quot;oi&quot; &#x27;ok&#x27;<br />',
             "linha &lt;limpa&gt; &amp; simples",
@@ -51,7 +53,7 @@ class FakeCrafty:
         for f, c in sorted(self.files.items()):
             if f.startswith(prefix) and "/" not in f[len(prefix):]:
                 out[f[len(prefix):]] = {
-                    "path": f, "dir": False, "size": f"{len(c)}.0B", "modified": "2026/11/23 10:00",
+                    "path": f"/crafty/servers/{SRV}/{f}" if self.absolute_paths else f, "dir": False, "size": f"{len(c)}.0B", "modified": "2026/11/23 10:00",
                     "can_open": True, "mime": "text/plain",
                 }
         out["root_path"] = {"path": "/crafty/servers/x"}
@@ -128,6 +130,9 @@ class FakeCrafty:
             return httpx.Response(200, json={"status": "ok"})
         if sub.endswith("/download") and method == "GET":
             rel = sub[1:-len("/download")]
+            if self.download_override is not None:
+                data, ctype = self.download_override
+                return httpx.Response(200, content=data, headers={"content-type": ctype})
             if rel not in self.files:
                 return httpx.Response(404, json={"status": "error", "error": "File not found", "error_data": "x"})
             return httpx.Response(200, content=self.files[rel].encode(), headers={"content-type": "application/octet-stream"})
@@ -407,3 +412,83 @@ def test_client_forces_html_false_even_if_requested() -> None:
     client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(handler))
     lines = asyncio.run(client.get_server_logs("t", SRV, html=True))
     assert seen["html"] == "false" and lines == ["x"]
+
+
+# ---------- correcoes da auditoria (8b45de8) ----------
+
+def test_config_removes_execution_fields_and_validates_executable(env) -> None:
+    tc, fake = env
+    url = f"/api/servers/{SRV}/config"
+    for body in ({"execution_command": "cmd /c calc"}, {"log_path": "logs/latest.log"}):
+        assert tc.patch(url, json=body, headers=CSRF).status_code == 422
+    bad = ["../x.jar", "a/b.jar", "a\\b.jar", "x.sh", "a b.jar", "a..b.jar", "x.jar\n", "C:x.jar", ".jar", "-x.jar", "x.jar;rm"]
+    for name in bad:
+        assert tc.patch(url, json={"executable": name}, headers=CSRF).status_code == 422, name
+    assert fake.config_patches == []
+    assert tc.patch(url, json={"executable": "paper-1.21.jar"}, headers=CSRF).status_code == 200
+    assert fake.config_patches == [{"executable": "paper-1.21.jar"}]
+
+
+def test_upload_chunked_without_content_length_aborts_at_limit(env) -> None:
+    tc, fake = env
+    sent = {"n": 0}
+
+    def gen():
+        for _ in range(MAX_UPLOAD_BYTES // (1024 * 1024) + 3):
+            sent["n"] += 1
+            yield b"0" * (1024 * 1024)
+
+    r = tc.post(F(tail="/upload"), params={"filename": "g.bin"}, content=gen(), headers=CSRF)
+    assert r.status_code == 413
+    assert not fake.uploads
+
+
+def test_upload_chunked_within_limit_ok(env) -> None:
+    tc, fake = env
+    r = tc.post(F(tail="/upload"), params={"filename": "ok.bin"}, content=iter([b"ab", b"cd"]), headers=CSRF)
+    assert r.status_code == 200 and r.json()["size"] == 4 and fake.uploads["ok.bin"] == b"abcd"
+
+
+def test_download_always_octet_stream(env) -> None:
+    tc, fake = env
+    fake.download_override = (b"<script>alert(1)</script>", "text/html")
+    r = tc.get(F(tail="/download"), params={"path": "server.properties"})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_download_and_read_are_bounded_while_streaming(env) -> None:
+    tc, fake = env
+    # download maior que 50 MB, sem content-length confiavel: aborta com 413
+    fake.download_override = (b"0" * (50 * 1024 * 1024 + 1), "application/octet-stream")
+    assert tc.get(F(tail="/download"), params={"path": "server.properties"}).status_code == 413
+    # leitura de texto: resposta JSON gigante do Crafty tambem e cortada
+    fake.files["gigante.txt"] = "a" * (13 * 1024 * 1024)
+    assert tc.get(F(tail="/content"), params={"path": "gigante.txt"}).status_code == 413
+
+
+def test_list_never_exposes_host_absolute_path(env) -> None:
+    tc, fake = env
+    fake.absolute_paths = True
+    r = tc.get(F())
+    assert r.status_code == 200
+    assert [e["path"] for e in r.json()["entries"]] == ["config", "server.properties"]
+    r = tc.get(F(), params={"path": "config"})
+    assert [e["path"] for e in r.json()["entries"]] == ["config/a.yml"]
+    assert "/crafty/" not in tc.get(F()).text and "/crafty/" not in r.text
+
+
+def test_missing_parent_is_404_not_500(env) -> None:
+    tc, fake = env
+    r = tc.post(F(tail="/create"), json={"parent": "nao/existe", "name": "x.txt"}, headers=CSRF)
+    assert r.status_code == 404
+    r = tc.post(F(tail="/create"), json={"parent": "nao", "name": "x.txt"}, headers=CSRF)
+    assert r.status_code == 404
+    # pai que e arquivo, nao pasta
+    assert tc.post(F(tail="/create"), json={"parent": "server.properties", "name": "x"}, headers=CSRF).status_code == 404
+    assert tc.post(F(tail="/upload"), params={"filename": "x", "path": "nao/existe"}, content=b"x", headers=CSRF).status_code == 404
+    assert tc.get(F(tail="/content"), params={"path": "nao/existe/a.txt"}).status_code == 404
+    assert tc.delete(F(), params={"path": "nao/existe/a.txt"}, headers=CSRF).status_code == 404
+    assert not any(c[0] == "PUT" for c in fake.file_calls)
+    assert tc.post(F(tail="/create"), json={"parent": "config", "name": "ok.txt"}, headers=CSRF).status_code == 200

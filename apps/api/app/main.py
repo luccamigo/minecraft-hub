@@ -1,4 +1,5 @@
 import asyncio
+import re
 import json
 import ssl
 import uuid
@@ -9,7 +10,7 @@ from urllib.parse import quote, urlparse
 import websockets
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import Settings, load_settings
 from app.crafty_client import (
@@ -26,6 +27,7 @@ SESSION_COOKIE = "mchub_session"
 CSRF_HEADER_NAME = "X-Requested-With"
 CSRF_HEADER_VALUE = "MinecraftHub"
 ALLOWED_ACTIONS = frozenset({"start_server", "stop_server", "restart_server"})
+_JAR_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.jar")
 MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
@@ -64,9 +66,7 @@ class ServerConfigUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     server_name: str | None = Field(default=None, min_length=2, max_length=128)
-    execution_command: str | None = Field(default=None, min_length=1, max_length=2048)
-    executable: str | None = Field(default=None, min_length=1, max_length=512)
-    log_path: str | None = Field(default=None, min_length=1, max_length=512)
+    executable: str | None = Field(default=None, min_length=1, max_length=128)
     stop_command: str | None = Field(default=None, min_length=1, max_length=256)
     auto_start: bool | None = None
     auto_start_delay: int | None = Field(default=None, ge=0, le=3600)
@@ -75,6 +75,13 @@ class ServerConfigUpdate(BaseModel):
     server_port: int | None = Field(default=None, ge=1, le=65535)
     count_players: bool | None = None
     show_status: bool | None = None
+
+    @field_validator("executable")
+    @classmethod
+    def _executable_is_plain_jar(cls, value: str | None) -> str | None:
+        if value is not None and (".." in value or not _JAR_NAME_RE.fullmatch(value)):
+            raise ValueError("executable deve ser um nome de arquivo .jar simples.")
+        return value
 
 
 @asynccontextmanager
@@ -433,6 +440,7 @@ def create_app(
         try:
             rel_parent = normalize_relative_path(payload.parent, allow_empty=True)
             clean_name = validate_entry_name(payload.name)
+            await crafty.ensure_exists(session.crafty_token, sid, rel_parent, must_be_dir=True)
             await crafty.create_file_entry(session.crafty_token, sid, rel_parent, clean_name, is_dir=payload.is_dir)
         except CraftyError as exc:
             _raise_file_error(exc, "Não foi possível criar o arquivo ou diretório.")
@@ -481,7 +489,7 @@ def create_app(
         sid = validate_server_id(server_id)
         try:
             rel_path = normalize_relative_path(path, allow_empty=False)
-            data, content_type = await crafty.download_file(
+            data, _upstream_type = await crafty.download_file(
                 session.crafty_token,
                 sid,
                 rel_path,
@@ -493,7 +501,7 @@ def create_app(
         ascii_name = filename.encode("ascii", "replace").decode("ascii").replace('"', "_").replace("?", "_")
         return Response(
             content=data,
-            media_type=content_type or "application/octet-stream",
+            media_type="application/octet-stream",
             headers={
                 "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}",
                 "X-Content-Type-Options": "nosniff",
@@ -520,11 +528,17 @@ def create_app(
         if content_length_hdr and content_length_hdr.isdigit() and int(content_length_hdr) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para upload (25 MB).")
 
-        data = await request.body()
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para upload (25 MB).")
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Arquivo excede o limite máximo permitido para upload (25 MB).")
+            chunks.append(chunk)
+        data = b"".join(chunks)
 
         try:
+            await crafty.ensure_exists(session.crafty_token, sid, rel_dir, must_be_dir=True)
             await crafty.upload_file(session.crafty_token, sid, rel_dir, clean_name, data)
         except CraftyError as exc:
             _raise_file_error(exc, "Não foi possível enviar o arquivo.")

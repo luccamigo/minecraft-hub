@@ -1,6 +1,7 @@
 import ast
 import html as html_lib
 import json
+import json as _json
 import re
 import ssl
 import uuid
@@ -361,7 +362,7 @@ class CraftyClient:
         for name, meta in raw_data.items():
             if name == "root_path" or not isinstance(meta, dict):
                 continue
-            item_path = str(meta.get("path") or (f"{rel_path}/{name}" if rel_path else name)).replace("\\", "/")
+            item_path = f"{rel_path}/{name}" if rel_path else str(name)
             is_dir = bool(meta.get("dir", False))
             entries.append(
                 {
@@ -377,19 +378,30 @@ class CraftyClient:
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].casefold()))
         return entries
 
-    async def ensure_exists(self, token: str, server_id: str, rel_path: str) -> None:
+    async def ensure_exists(self, token: str, server_id: str, rel_path: str, *, must_be_dir: bool = False) -> None:
         """O Crafty devolve 500 (com traceback) para caminhos inexistentes; checamos antes."""
+        if rel_path == "":
+            return
         parent, _, name = rel_path.rpartition("/")
-        entries = await self.list_files(token, server_id, parent)
-        if not any(e["name"] == name for e in entries):
+        try:
+            entries = await self.list_files(token, server_id, parent)
+        except CraftyError as exc:
+            if exc.code == "HTTP_500":
+                raise CraftyError(404, "NOT_FOUND", "Arquivo ou diretório não encontrado.") from exc
+            raise
+        match = next((e for e in entries if e["name"] == name), None)
+        if match is None or (must_be_dir and not match["is_dir"]):
             raise CraftyError(404, "NOT_FOUND", "Arquivo ou diretório não encontrado.")
 
-    async def read_file(self, token: str, server_id: str, rel_path: str) -> dict[str, Any]:
+    async def read_file(
+        self, token: str, server_id: str, rel_path: str, *, max_bytes: int = 12 * 1024 * 1024
+    ) -> dict[str, Any]:
         resp = await self._request(
             "POST",
             f"/api/v2/servers/{server_id}/files",
             token=token,
             json={"page": "files", "path": rel_path},
+            max_bytes=max_bytes,
         )
         raw_data = resp.get("data")
         if not isinstance(raw_data, dict) or "content" not in raw_data:
@@ -493,35 +505,57 @@ class CraftyClient:
     ) -> tuple[bytes, str]:
         encoded = quote(rel_path, safe="/")
         path = f"/api/v2/servers/{server_id}/files/{encoded}/download"
-        try:
-            async with self._client(token=token, timeout=30.0) as client:
-                resp = await client.get(path)
-        except httpx.HTTPError as exc:
-            raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
-
-        content_type = resp.headers.get("content-type", "application/octet-stream")
-        if resp.status_code >= 400 or "application/json" in content_type.lower():
+        status, headers, raw = await self._bounded_get(token, "GET", path, max_bytes=max_bytes, timeout=30.0)
+        content_type = headers.get("content-type", "application/octet-stream")
+        if status >= 400 or "application/json" in content_type.lower():
             try:
-                body = resp.json()
+                body = json.loads(raw)
             except ValueError:
                 body = {}
-            if resp.status_code >= 400 or body.get("status") == "error":
-                err_code = str(body.get("error") or f"HTTP_{resp.status_code}")
+            if not isinstance(body, dict):
+                body = {}
+            if status >= 400 or body.get("status") == "error":
+                err_code = str(body.get("error") or f"HTTP_{status}")
                 err_detail = str(body.get("error_data") or err_code)
-                if resp.status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
+                if status == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
                     mapped = 401
-                elif resp.status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED"):
+                elif status == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED"):
                     mapped = 403
-                elif resp.status_code == 404:
+                elif status == 404:
                     mapped = 404
                 else:
-                    mapped = resp.status_code if resp.status_code >= 400 else 400
+                    mapped = status if status >= 400 else 400
                 raise CraftyError(mapped, err_code, err_detail)
-
-        raw = resp.content
-        if len(raw) > max_bytes:
-            raise CraftyError(413, "FILE_TOO_LARGE", "Arquivo excede o limite máximo permitido para download.")
         return raw, content_type
+
+    async def _bounded_get(
+        self,
+        token: str | None,
+        method: str,
+        path: str,
+        *,
+        max_bytes: int,
+        timeout: float = 10.0,
+        json_body: dict[str, Any] | None = None,
+    ) -> tuple[int, httpx.Headers, bytes]:
+        """Le a resposta em stream e aborta com 413 ao passar de max_bytes."""
+        too_big = CraftyError(413, "FILE_TOO_LARGE", "Arquivo excede o limite máximo permitido.")
+        try:
+            async with self._client(token=token, timeout=timeout) as client:
+                async with client.stream(method, path, json=json_body) as resp:
+                    declared = resp.headers.get("content-length")
+                    if declared and declared.isdigit() and int(declared) > max_bytes:
+                        raise too_big
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise too_big
+                        chunks.append(chunk)
+                    return resp.status_code, resp.headers, b"".join(chunks)
+        except httpx.HTTPError as exc:
+            raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
 
     async def _request(
         self,
@@ -533,23 +567,36 @@ class CraftyClient:
         params: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         timeout: float = 10.0,
+        max_bytes: int | None = None,
     ) -> dict[str, Any]:
-        try:
-            async with self._client(token=token, timeout=timeout) as client:
-                resp = await client.request(
-                    method,
-                    path,
-                    json=json,
-                    content=content,
-                    params=params,
-                    headers=headers,
-                )
-        except httpx.HTTPError as exc:
-            raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
+        if max_bytes is not None:
+            status_code, _hdrs, raw = await self._bounded_get(
+                token, method, path, max_bytes=max_bytes, timeout=timeout, json_body=json
+            )
+            try:
+                body = _json.loads(raw)
+            except ValueError:
+                body = {}
+            resp = httpx.Response(status_code)
+        else:
+            try:
+                async with self._client(token=token, timeout=timeout) as client:
+                    resp = await client.request(
+                        method,
+                        path,
+                        json=json,
+                        content=content,
+                        params=params,
+                        headers=headers,
+                    )
+            except httpx.HTTPError as exc:
+                raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
 
-        try:
-            body = resp.json()
-        except ValueError:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+        if not isinstance(body, dict):
             body = {}
 
         if resp.status_code >= 400 or body.get("status") == "error":
