@@ -5,6 +5,7 @@ import json as _json
 import re
 import ssl
 import uuid
+from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
 import httpx
@@ -73,6 +74,113 @@ def validate_entry_name(name: str) -> str:
     if "/" in cleaned or "\\" in cleaned or cleaned in (".", "..") or _WINDOWS_DRIVE_RE.match(cleaned):
         raise CraftyError(403, "PATH_TRAVERSAL", "Nome contém separadores ou sequência proibida.")
     return cleaned
+
+
+BACKUP_TYPES = ("zip_vault", "snapshot")
+MAX_PANEL_BYTES = 4 * 1024 * 1024
+# Nomes que o Crafty 4.9.0 grava (backup_mgr.py) e unicos aceitos pelo restore_starter.
+_BACKUP_FILE_PATTERNS = {
+    "zip_vault": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.zip"),
+    "snapshot": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}\.manifest"),
+}
+
+
+def validate_backup_filename(name: Any, backup_type: str) -> str:
+    if not isinstance(name, str) or not name:
+        raise CraftyError(400, "INVALID_NAME", "Nome do arquivo de backup inválido.")
+    if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+        raise CraftyError(400, "INVALID_NAME", "Nome contém caracteres de controle inválidos.")
+    if "/" in name or "\\" in name or ".." in name or name.startswith("~") or _WINDOWS_DRIVE_RE.match(name):
+        raise CraftyError(403, "PATH_TRAVERSAL", "Nome contém separadores ou sequência proibida.")
+    pattern = _BACKUP_FILE_PATTERNS.get(backup_type)
+    if pattern is None or not pattern.fullmatch(name):
+        raise CraftyError(400, "INVALID_NAME", "Nome de arquivo de backup fora do formato gerado pelo Crafty.")
+    return name
+
+
+def excluded_to_absolute(rel_dirs: list[str], root: str) -> list[str]:
+    base = root.replace("\\", "/").rstrip("/")
+    return [f"{base}/{rel}" for rel in rel_dirs]
+
+
+def normalize_backup_config(raw: dict[str, Any], server_root: str = "") -> dict[str, Any]:
+    """Contrato publico de uma configuracao de backup: sem backup_location nem dados do servidor."""
+    root = server_root.replace("\\", "/").rstrip("/")
+    excluded: list[str] = []
+    for item in str(raw.get("excluded_dirs") or "").split(","):
+        item = item.strip().replace("\\", "/")
+        if root and item.startswith(root + "/"):
+            rel = item[len(root) + 1 :].strip("/")
+            if rel and ".." not in rel.split("/"):
+                excluded.append(rel)
+    return {
+        "backup_id": str(raw.get("backup_id") or ""),
+        "backup_name": str(raw.get("backup_name") or ""),
+        "backup_type": str(raw.get("backup_type") or "zip_vault"),
+        "max_backups": int(raw.get("max_backups") or 0),
+        "compress": bool(raw.get("compress", False)),
+        "shutdown": bool(raw.get("shutdown", False)),
+        "before": str(raw.get("before") or ""),
+        "after": str(raw.get("after") or ""),
+        "excluded_dirs": excluded,
+        "default": bool(raw.get("default", False)),
+        "enabled": bool(raw.get("enabled", True)),
+    }
+
+
+class _BackupTableParser(HTMLParser):
+    """Le a tabela #backup_table da pagina /panel/edit_backup (o Crafty 4.9.0 nao tem endpoint REST para listar arquivos)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found = False
+        self.rows: list[list[str]] = []
+        self._in_table = False
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table" and dict(attrs).get("id") == "backup_table":
+            self.found = True
+            self._in_table = True
+        elif self._in_table and tag == "tr":
+            self._row = []
+        elif self._in_table and self._row is not None and tag == "td":
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "td" and self._cell is not None and self._row is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if len(self._row) >= 3:
+                self.rows.append(self._row)
+            self._row = None
+        elif tag == "table" and self._in_table:
+            self._in_table = False
+
+
+def parse_backup_files_page(page: str, backup_type: str) -> list[dict[str, Any]] | None:
+    parser = _BackupTableParser()
+    try:
+        parser.feed(page)
+        parser.close()
+    except Exception:  # noqa: BLE001 - HTML inesperado vira "indisponivel"
+        return None
+    if not parser.found:
+        return None
+    pattern = _BACKUP_FILE_PATTERNS.get(backup_type)
+    files: list[dict[str, Any]] = []
+    for row in parser.rows:
+        name = row[1]
+        if pattern is None or not pattern.fullmatch(name):
+            continue
+        files.append({"name": name, "size": row[2] or None})
+    return files
 
 
 def clean_sentinel(value: Any) -> str | None:
@@ -194,6 +302,25 @@ class CraftyError(Exception):
         self.status_code = status_code
         self.code = code
         self.detail = detail
+
+
+def error_for_response(status_code: int, body: dict[str, Any]) -> CraftyError:
+    err_code = str(body.get("error") or f"HTTP_{status_code}")
+    err_detail = str(body.get("error_data") or err_code)
+    if status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
+        mapped_status = 401
+    elif status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED", "TRAVERSAL_DETECTED"):
+        mapped_status = 403
+    elif err_code == "SERVER_NOT_RUNNING" or status_code == 409:
+        mapped_status = 409
+    elif err_code == "FILE EXISTS":
+        mapped_status = 409
+        err_code = "FILE_EXISTS"
+    elif status_code >= 400:
+        mapped_status = status_code
+    else:
+        mapped_status = 400
+    return CraftyError(mapped_status, err_code, err_detail)
 
 
 class CraftyClient:
@@ -528,6 +655,131 @@ class CraftyClient:
                 raise CraftyError(mapped, err_code, err_detail)
         return raw, content_type
 
+    # ---------------------------------------------------------------- backups (CP-09)
+    async def get_server_root(self, token: str, server_id: str) -> str:
+        resp = await self._request("GET", f"/api/v2/servers/{server_id}", token=token)
+        data = resp.get("data")
+        path = data.get("path") if isinstance(data, dict) else None
+        return str(path).replace("\\", "/").rstrip("/") if path else ""
+
+    async def list_backup_configs(self, token: str, server_id: str) -> list[dict[str, Any]]:
+        """O Crafty 4.9.0 devolve um dict {backup_id: config} sem o envelope status/data."""
+        body = await self._request("GET", f"/api/v2/servers/{server_id}/backups/", token=token)
+        raw = body.get("data") if "status" in body and isinstance(body.get("data"), dict) else body
+        configs: list[dict[str, Any]] = []
+        for value in raw.values():
+            if not isinstance(value, dict) or not value.get("backup_id"):
+                continue
+            owner = value.get("server_id")
+            if isinstance(owner, dict):
+                owner = owner.get("server_id")
+            if owner is not None and str(owner).lower() != server_id.lower():
+                continue
+            configs.append(value)
+        return configs
+
+    async def create_backup_config(self, token: str, server_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v2/servers/{server_id}/backups/", token=token, json=payload)
+
+    async def update_backup_config(
+        self, token: str, server_id: str, backup_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PATCH", f"/api/v2/servers/{server_id}/backups/backup/{backup_id}/", token=token, json=payload
+        )
+
+    async def delete_backup_config(self, token: str, server_id: str, backup_id: str) -> dict[str, Any]:
+        return await self._request(
+            "DELETE", f"/api/v2/servers/{server_id}/backups/backup/{backup_id}/", token=token
+        )
+
+    async def run_backup(self, token: str, server_id: str, backup_id: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", f"/api/v2/servers/{server_id}/action/backup_server/{backup_id}", token=token
+        )
+
+    async def restore_backup(
+        self, token: str, server_id: str, backup_id: str, filename: str, in_place: bool
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/api/v2/servers/{server_id}/backups/backup/{backup_id}/",
+            token=token,
+            json={"filename": filename, "inPlace": in_place},
+        )
+
+    async def delete_backup_file(self, token: str, server_id: str, backup_id: str, filename: str) -> dict[str, Any]:
+        return await self._request(
+            "DELETE",
+            f"/api/v2/servers/{server_id}/backups/backup/{backup_id}/files/",
+            token=token,
+            json={"filename": filename},
+        )
+
+    async def list_backup_files(
+        self, token: str, server_id: str, backup_id: str, backup_type: str
+    ) -> list[dict[str, Any]]:
+        status, headers, raw = await self._bounded_get(
+            token,
+            "GET",
+            "/panel/edit_backup",
+            max_bytes=MAX_PANEL_BYTES,
+            timeout=15.0,
+            params={"id": server_id, "backup_id": backup_id},
+            headers={"Accept": "text/html", "Cookie": f"token={token}"},
+        )
+        if 300 <= status < 400:
+            if "login" in headers.get("location", ""):
+                raise CraftyError(401, "INVALID_TOKEN", "Sessão do Crafty inválida.")
+            raise CraftyError(403, "NOT_AUTHORIZED", "Sem permissão para listar backups.")
+        if status in (401, 403):
+            raise CraftyError(status, "NOT_AUTHORIZED" if status == 403 else "INVALID_TOKEN", "Acesso negado.")
+        if status == 404:
+            raise CraftyError(404, "BACKUP_NOT_FOUND", "Configuração de backup não encontrada.")
+        if status >= 400:
+            raise CraftyError(502, "BACKUP_LIST_UNAVAILABLE", "O Crafty não conseguiu listar os arquivos de backup.")
+        files = parse_backup_files_page(raw.decode("utf-8", errors="replace"), backup_type)
+        if files is None:
+            raise CraftyError(
+                502, "BACKUP_LIST_UNAVAILABLE", "O Crafty devolveu uma página de backups em formato não reconhecido."
+            )
+        return files
+
+    async def open_backup_download(
+        self, token: str, server_id: str, backup_id: str, filename: str
+    ) -> tuple[httpx.AsyncClient, httpx.Response]:
+        """Abre o download em stream. Quem chama precisa fechar a resposta e o cliente."""
+        path = f"/api/v2/servers/{server_id}/backups/backup/{backup_id}/download/{quote(filename, safe='')}"
+        client = self._client(token=token, timeout=30.0)
+        try:
+            resp = await client.send(client.build_request("GET", path), stream=True)
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
+        content_type = resp.headers.get("content-type", "").lower()
+        if resp.status_code >= 400 or "application/json" in content_type:
+            raw = b""
+            try:
+                async for chunk in resp.aiter_bytes():
+                    raw += chunk
+                    if len(raw) > 65536:
+                        break
+            except httpx.HTTPError:
+                raw = b""
+            finally:
+                await resp.aclose()
+                await client.aclose()
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            if resp.status_code >= 400 or body.get("status") == "error":
+                raise error_for_response(resp.status_code, body)
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "Resposta inesperada do Crafty ao baixar o backup.")
+        return client, resp
+
     async def _bounded_get(
         self,
         token: str | None,
@@ -537,12 +789,14 @@ class CraftyClient:
         max_bytes: int,
         timeout: float = 10.0,
         json_body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[int, httpx.Headers, bytes]:
         """Le a resposta em stream e aborta com 413 ao passar de max_bytes."""
         too_big = CraftyError(413, "FILE_TOO_LARGE", "Arquivo excede o limite máximo permitido.")
         try:
             async with self._client(token=token, timeout=timeout) as client:
-                async with client.stream(method, path, json=json_body) as resp:
+                async with client.stream(method, path, json=json_body, params=params, headers=headers) as resp:
                     declared = resp.headers.get("content-length")
                     if declared and declared.isdigit() and int(declared) > max_bytes:
                         raise too_big
@@ -600,20 +854,5 @@ class CraftyClient:
             body = {}
 
         if resp.status_code >= 400 or body.get("status") == "error":
-            err_code = str(body.get("error") or f"HTTP_{resp.status_code}")
-            err_detail = str(body.get("error_data") or err_code)
-            if resp.status_code == 401 or err_code in ("INVALID_TOKEN", "UNAUTHENTICATED"):
-                mapped_status = 401
-            elif resp.status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED", "TRAVERSAL_DETECTED"):
-                mapped_status = 403
-            elif err_code == "SERVER_NOT_RUNNING" or resp.status_code == 409:
-                mapped_status = 409
-            elif err_code == "FILE EXISTS":
-                mapped_status = 409
-                err_code = "FILE_EXISTS"
-            elif resp.status_code >= 400:
-                mapped_status = resp.status_code
-            else:
-                mapped_status = 400
-            raise CraftyError(mapped_status, err_code, err_detail)
+            raise error_for_response(resp.status_code, body)
         return body

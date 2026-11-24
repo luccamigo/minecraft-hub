@@ -4,21 +4,25 @@ import json
 import ssl
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Literal
 from urllib.parse import quote, urlparse
 
 import websockets
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import Settings, load_settings
 from app.crafty_client import (
     CraftyClient,
     CraftyError,
+    excluded_to_absolute,
+    normalize_backup_config,
     normalize_relative_path,
     normalize_stats,
     sanitize_log_line,
+    validate_backup_filename,
     validate_entry_name,
 )
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
@@ -82,6 +86,75 @@ class ServerConfigUpdate(BaseModel):
         if value is not None and (".." in value or not _JAR_NAME_RE.fullmatch(value)):
             raise ValueError("executable deve ser um nome de arquivo .jar simples.")
         return value
+
+
+def _no_control_chars(value: str) -> str:
+    if any(ord(ch) < 32 or ord(ch) == 0x7F or ch in ("\u2028", "\u2029") for ch in value):
+        raise ValueError("Texto contém caracteres de controle não permitidos.")
+    return value
+
+
+class BackupCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backup_name: str = Field(min_length=3, max_length=64)
+    backup_type: Literal["zip_vault", "snapshot"] = "zip_vault"
+    max_backups: int = Field(default=0, ge=0, le=1000)
+    compress: bool = False
+    shutdown: bool = False
+    before: str = Field(default="", max_length=256)
+    after: str = Field(default="", max_length=256)
+    excluded_dirs: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("backup_name")
+    @classmethod
+    def _name_ok(cls, value: str) -> str:
+        value = _no_control_chars(value).strip()
+        if len(value) < 3:
+            raise ValueError("backup_name precisa ter ao menos 3 caracteres.")
+        return value
+
+    @field_validator("before", "after")
+    @classmethod
+    def _cmd_ok(cls, value: str) -> str:
+        return _no_control_chars(value).strip()
+
+
+class BackupUpdateRequest(BaseModel):
+    """backup_type e backup_location nao sao editaveis pelo BFF."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backup_name: str | None = Field(default=None, min_length=3, max_length=64)
+    max_backups: int | None = Field(default=None, ge=0, le=1000)
+    compress: bool | None = None
+    shutdown: bool | None = None
+    before: str | None = Field(default=None, max_length=256)
+    after: str | None = Field(default=None, max_length=256)
+    excluded_dirs: list[str] | None = Field(default=None, max_length=100)
+
+    @field_validator("backup_name")
+    @classmethod
+    def _name_ok(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = _no_control_chars(value).strip()
+        if len(value) < 3:
+            raise ValueError("backup_name precisa ter ao menos 3 caracteres.")
+        return value
+
+    @field_validator("before", "after")
+    @classmethod
+    def _cmd_ok(cls, value: str | None) -> str | None:
+        return None if value is None else _no_control_chars(value).strip()
+
+
+class BackupRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    in_place: bool = False
+    confirm: bool = False
 
 
 @asynccontextmanager
@@ -157,6 +230,52 @@ def _raise_file_error(exc: CraftyError, default_msg: str) -> None:
     else:
         msg = default_msg
     raise HTTPException(status_code=exc.status_code, detail=msg) from exc
+
+
+_BACKUP_OWN_CODES = frozenset(
+    {
+        "INVALID_NAME",
+        "INVALID_PATH",
+        "DOWNLOAD_NOT_SUPPORTED",
+        "DEFAULT_BACKUP",
+        "NO_BACKUP_LOCATION",
+        "BACKUP_LIST_UNAVAILABLE",
+        "BACKUP_NOT_CREATED",
+        "BACKUP_NOT_DELETED",
+        "BACKUP_FILE_NOT_DELETED",
+        "INVALID_CRAFTY_RESPONSE",
+    }
+)
+
+
+def _raise_backup_error(exc: CraftyError, default_msg: str) -> None:
+    status, code = exc.status_code, exc.code
+    if status == 401:
+        msg = "Sessão inválida ou expirada."
+    elif status == 403:
+        msg = exc.detail if code == "PATH_TRAVERSAL" else "Sem permissão para gerenciar backups deste servidor."
+    elif status == 404:
+        msg = exc.detail if code in ("BACKUP_NOT_FOUND", "BACKUP_FILE_NOT_FOUND") else "Backup ou arquivo de backup não encontrado."
+    elif status == 503:
+        msg = "Não foi possível conectar ao Crafty."
+    elif code in _BACKUP_OWN_CODES:
+        msg = exc.detail
+    elif status >= 500:
+        status, msg = 502, default_msg
+    else:
+        msg = default_msg
+    raise HTTPException(status_code=status, detail=msg) from exc
+
+
+def _clean_excluded(items: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for raw in items:
+        if "," in raw:
+            raise CraftyError(400, "INVALID_PATH", "Caminhos excluídos não podem conter vírgula.")
+        rel = normalize_relative_path(raw, allow_empty=False)
+        if rel not in cleaned:
+            cleaned.append(rel)
+    return cleaned
 
 
 def create_app(
@@ -544,6 +663,267 @@ def create_app(
             _raise_file_error(exc, "Não foi possível enviar o arquivo.")
         uploaded_path = f"{rel_dir}/{clean_name}" if rel_dir else clean_name
         return {"status": "ok", "server_id": sid, "path": uploaded_path, "size": len(data)}
+
+    # ------------------------------------------------------------ backups (CP-09)
+    def validate_backup_id(backup_id: str) -> str:
+        try:
+            parsed = uuid.UUID(backup_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Identificador de backup inválido (esperado UUID).") from exc
+        if str(parsed) != backup_id.lower():
+            raise HTTPException(status_code=400, detail="Identificador de backup inválido (esperado UUID).")
+        return backup_id.lower()
+
+    async def find_backup(token: str, sid: str, bid: str) -> dict[str, Any]:
+        for cfg in await crafty.list_backup_configs(token, sid):
+            if str(cfg.get("backup_id", "")).lower() == bid:
+                return cfg
+        raise CraftyError(404, "BACKUP_NOT_FOUND", "Configuração de backup não encontrada.")
+
+    async def find_backup_file(token: str, sid: str, bid: str, cfg: dict[str, Any], raw_name: str) -> str:
+        btype = str(cfg.get("backup_type") or "zip_vault")
+        name = validate_backup_filename(raw_name, btype)
+        files = await crafty.list_backup_files(token, sid, bid, btype)
+        if not any(f["name"] == name for f in files):
+            raise CraftyError(404, "BACKUP_FILE_NOT_FOUND", "Arquivo de backup não encontrado.")
+        return name
+
+    @app.get("/api/servers/{server_id}/backups")
+    async def list_backups(server_id: str, session: SessionRecord = Depends(require_session)) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            root = await crafty.get_server_root(session.crafty_token, sid)
+            configs = await crafty.list_backup_configs(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível listar as configurações de backup.")
+        return {"server_id": sid, "backups": [normalize_backup_config(c, root) for c in configs]}
+
+    @app.post("/api/servers/{server_id}/backups", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_backup(
+        server_id: str,
+        payload: BackupCreateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        token = session.crafty_token
+        try:
+            excluded = _clean_excluded(payload.excluded_dirs)
+            root = await crafty.get_server_root(token, sid)
+            before = await crafty.list_backup_configs(token, sid)
+            body: dict[str, Any] = {
+                "backup_name": payload.backup_name,
+                "backup_type": payload.backup_type,
+                "max_backups": payload.max_backups,
+                "compress": payload.compress,
+                "shutdown": payload.shutdown,
+                "before": payload.before,
+                "after": payload.after,
+                "excluded_dirs": [],
+            }
+            if excluded:
+                if not root:
+                    raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou a pasta do servidor.")
+                body["excluded_dirs"] = excluded_to_absolute(excluded, root)
+            me = await crafty.get_me(token)
+            if me.get("superuser"):
+                # Superusuario precisa informar o local; o BFF reaproveita o da configuracao padrao e nunca aceita um do cliente.
+                location = next((c.get("backup_location") for c in before if c.get("default") and c.get("backup_location")), None) or next(
+                    (c.get("backup_location") for c in before if c.get("backup_location")), None
+                )
+                if not location:
+                    raise CraftyError(409, "NO_BACKUP_LOCATION", "O servidor não tem configuração de backup para reaproveitar o local de armazenamento.")
+                body["backup_location"] = location
+            await crafty.create_backup_config(token, sid, body)
+            after = await crafty.list_backup_configs(token, sid)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível criar a configuração de backup.")
+        known = {str(c.get("backup_id")) for c in before}
+        fresh = [c for c in after if str(c.get("backup_id")) not in known]
+        created = next((c for c in fresh if c.get("backup_name") == payload.backup_name), fresh[0] if fresh else None)
+        if created is None:
+            raise HTTPException(status_code=502, detail="O Crafty respondeu sem criar a configuração de backup.")
+        return {"status": "ok", "server_id": sid, "backup": normalize_backup_config(created, root)}
+
+    @app.get("/api/servers/{server_id}/backups/{backup_id}")
+    async def get_backup(
+        server_id: str, backup_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        try:
+            root = await crafty.get_server_root(session.crafty_token, sid)
+            cfg = await find_backup(session.crafty_token, sid, bid)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível ler a configuração de backup.")
+        return {"server_id": sid, "backup": normalize_backup_config(cfg, root)}
+
+    @app.patch("/api/servers/{server_id}/backups/{backup_id}", dependencies=[Depends(verify_csrf)])
+    async def update_backup(
+        server_id: str,
+        backup_id: str,
+        payload: BackupUpdateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        token = session.crafty_token
+        changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+        if not changes:
+            raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar.")
+        try:
+            root = await crafty.get_server_root(token, sid)
+            await find_backup(token, sid, bid)
+            if "excluded_dirs" in changes:
+                excluded = _clean_excluded(changes["excluded_dirs"])
+                if excluded and not root:
+                    raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou a pasta do servidor.")
+                changes["excluded_dirs"] = excluded_to_absolute(excluded, root) if excluded else []
+            await crafty.update_backup_config(token, sid, bid, changes)
+            updated = await find_backup(token, sid, bid)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível atualizar a configuração de backup.")
+        return {"status": "ok", "server_id": sid, "backup": normalize_backup_config(updated, root)}
+
+    @app.delete("/api/servers/{server_id}/backups/{backup_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_backup(
+        server_id: str, backup_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        token = session.crafty_token
+        try:
+            cfg = await find_backup(token, sid, bid)
+            if cfg.get("default"):
+                raise CraftyError(409, "DEFAULT_BACKUP", "A configuração de backup padrão não pode ser excluída.")
+            await crafty.delete_backup_config(token, sid, bid)
+            remaining = await crafty.list_backup_configs(token, sid)
+            if any(str(c.get("backup_id") or "").lower() == bid for c in remaining):
+                raise CraftyError(502, "BACKUP_NOT_DELETED", "O Crafty não removeu a configuração de backup.")
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível excluir a configuração de backup.")
+        return {"status": "ok", "server_id": sid, "backup_id": bid}
+
+    @app.get("/api/servers/{server_id}/backups/{backup_id}/files")
+    async def list_backup_files(
+        server_id: str, backup_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        try:
+            cfg = await find_backup(session.crafty_token, sid, bid)
+            btype = str(cfg.get("backup_type") or "zip_vault")
+            files = await crafty.list_backup_files(session.crafty_token, sid, bid, btype)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível listar os arquivos de backup.")
+        return {"server_id": sid, "backup_id": bid, "backup_type": btype, "files": files}
+
+    @app.delete("/api/servers/{server_id}/backups/{backup_id}/files", dependencies=[Depends(verify_csrf)])
+    async def delete_backup_file(
+        server_id: str,
+        backup_id: str,
+        file: str = Query(..., min_length=1, max_length=255),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        token = session.crafty_token
+        try:
+            cfg = await find_backup(token, sid, bid)
+            name = await find_backup_file(token, sid, bid, cfg, file)
+            await crafty.delete_backup_file(token, sid, bid, name)
+            # O Crafty responde "ok" mesmo quando nao removeu nada (del_file engole FileNotFound/PermissionError).
+            btype = str(cfg.get("backup_type") or "zip_vault")
+            remaining = await crafty.list_backup_files(token, sid, bid, btype)
+            if any(f["name"] == name for f in remaining):
+                raise CraftyError(502, "BACKUP_FILE_NOT_DELETED", "O Crafty não removeu o arquivo de backup.")
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível excluir o arquivo de backup.")
+        return {"status": "ok", "server_id": sid, "backup_id": bid, "file": name}
+
+    @app.post("/api/servers/{server_id}/backups/{backup_id}/run", status_code=202, dependencies=[Depends(verify_csrf)])
+    async def run_backup(
+        server_id: str, backup_id: str, session: SessionRecord = Depends(require_session)
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        try:
+            await find_backup(session.crafty_token, sid, bid)
+            await crafty.run_backup(session.crafty_token, sid, bid)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível iniciar o backup.")
+        return {
+            "status": "accepted",
+            "server_id": sid,
+            "backup_id": bid,
+            "message": "Backup enfileirado no Crafty. O resultado aparece na lista de arquivos quando terminar.",
+        }
+
+    @app.get("/api/servers/{server_id}/backups/{backup_id}/download")
+    async def download_backup_file(
+        server_id: str,
+        backup_id: str,
+        file: str = Query(..., min_length=1, max_length=255),
+        session: SessionRecord = Depends(require_session),
+    ) -> StreamingResponse:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        try:
+            cfg = await find_backup(session.crafty_token, sid, bid)
+            btype = str(cfg.get("backup_type") or "zip_vault")
+            if btype != "zip_vault":
+                raise CraftyError(400, "DOWNLOAD_NOT_SUPPORTED", "Download disponível apenas para backups do tipo zip_vault.")
+            name = validate_backup_filename(file, btype)
+            upstream_client, upstream = await crafty.open_backup_download(session.crafty_token, sid, bid, name)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível baixar o arquivo de backup.")
+
+        async def body() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    yield chunk
+            finally:
+                await upstream.aclose()
+                await upstream_client.aclose()
+
+        headers = {
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        }
+        declared = upstream.headers.get("content-length")
+        if declared and declared.isdigit() and not upstream.headers.get("content-encoding"):
+            headers["Content-Length"] = declared
+        return StreamingResponse(body(), media_type="application/octet-stream", headers=headers)
+
+    @app.post("/api/servers/{server_id}/backups/{backup_id}/restore", status_code=202, dependencies=[Depends(verify_csrf)])
+    async def restore_backup(
+        server_id: str,
+        backup_id: str,
+        payload: BackupRestoreRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        bid = validate_backup_id(backup_id)
+        if not payload.confirm:
+            raise HTTPException(
+                status_code=400,
+                detail="Confirmação explícita necessária: restaurar para o servidor se ele estiver em execução e substitui arquivos.",
+            )
+        token = session.crafty_token
+        try:
+            cfg = await find_backup(token, sid, bid)
+            name = await find_backup_file(token, sid, bid, cfg, payload.filename)
+            await crafty.restore_backup(token, sid, bid, name, payload.in_place)
+        except CraftyError as exc:
+            _raise_backup_error(exc, "Não foi possível iniciar a restauração do backup.")
+        return {
+            "status": "accepted",
+            "server_id": sid,
+            "backup_id": bid,
+            "file": name,
+            "in_place": payload.in_place,
+            "message": "Restauração iniciada no Crafty. O Crafty não informa o resultado final pela API; confirme no servidor antes de considerar concluída.",
+        }
 
     @app.post("/api/servers/{server_id}/action/{action}", dependencies=[Depends(verify_csrf)])
     async def server_action(
