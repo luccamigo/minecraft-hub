@@ -224,7 +224,12 @@ class WebhookUpdateRequest(BaseModel):
     @field_validator("name", "bot_name")
     @classmethod
     def _clean_opt(cls, value: str | None) -> str | None:
-        return None if value is None else _no_control_chars(value).strip()
+        if value is None:
+            return None
+        val = _no_control_chars(value).strip()
+        if not val:
+            raise ValueError("Campo não pode ser composto apenas de espaços.")
+        return val
 
     @field_validator("color")
     @classmethod
@@ -266,6 +271,13 @@ class UserUpdateRequest(BaseModel):
     lang: str | None = Field(default=None, min_length=2, max_length=10)
     roles: list[int] | None = Field(default=None, max_length=50)
     permissions: list[Literal["SERVER_CREATION", "USER_CONFIG", "ROLES_CONFIG"]] | None = None
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _empty_password_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value == "":
+            return None
+        return value
 
     @field_validator("username")
     @classmethod
@@ -1517,15 +1529,33 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"Identificador de {label} inválido.")
         return value
 
-    def _validate_task_rules(payload: TaskCreateRequest) -> dict[str, Any]:
-        if payload.action == "command" and not payload.command:
+    def _check_task_invariants(
+        *,
+        action: str,
+        command: str | None,
+        interval_type: str,
+        interval: int,
+        cron_string: str,
+        parent: int | None,
+    ) -> None:
+        if action == "command" and not (command or "").strip():
             raise HTTPException(status_code=422, detail="Informe o comando quando action='command'.")
-        if payload.interval_type == "" and not payload.cron_string:
+        if interval_type == "" and not (cron_string or "").strip():
             raise HTTPException(status_code=422, detail="Informe cron_string para tarefas do tipo cron.")
-        if payload.interval_type in ("minutes", "hours", "days") and payload.interval < 1:
+        if interval_type in ("minutes", "hours", "days") and interval < 1:
             raise HTTPException(status_code=422, detail="interval deve ser >= 1 para tarefas por intervalo.")
-        if payload.interval_type == "reaction" and payload.parent is None:
+        if interval_type == "reaction" and parent is None:
             raise HTTPException(status_code=422, detail="Informe parent para tarefas encadeadas (reaction).")
+
+    def _validate_task_rules(payload: TaskCreateRequest) -> dict[str, Any]:
+        _check_task_invariants(
+            action=payload.action,
+            command=payload.command,
+            interval_type=payload.interval_type,
+            interval=payload.interval,
+            cron_string=payload.cron_string,
+            parent=payload.parent,
+        )
         body: dict[str, Any] = {
             "name": payload.name,
             "enabled": payload.enabled,
@@ -1561,6 +1591,8 @@ def create_app(
         sid = validate_server_id(server_id)
         body = _validate_task_rules(payload)
         try:
+            if body.get("parent") is not None:
+                await crafty.get_server_task(session.crafty_token, sid, int(body["parent"]))
             tid = await crafty.create_server_task(session.crafty_token, sid, body)
             task = await crafty.get_server_task(session.crafty_token, sid, tid)
         except CraftyError as exc:
@@ -1581,10 +1613,25 @@ def create_app(
             raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar a tarefa.")
         if changes.get("action_id"):
             changes["action_id"] = validate_backup_id(changes["action_id"])
+        if changes.get("parent") == tid:
+            raise HTTPException(status_code=422, detail="Uma tarefa não pode referenciar a si mesma como parent.")
         try:
-            await crafty.get_server_task(session.crafty_token, sid, tid)
+            current = await crafty.get_server_task(session.crafty_token, sid, tid)
+            merged = {**current, **changes}
+            _check_task_invariants(
+                action=str(merged.get("action") or ""),
+                command=merged.get("command"),
+                interval_type=str(merged.get("interval_type") or ""),
+                interval=int(merged.get("interval") or 0),
+                cron_string=str(merged.get("cron_string") or ""),
+                parent=merged.get("parent"),
+            )
+            if changes.get("parent") is not None:
+                await crafty.get_server_task(session.crafty_token, sid, int(changes["parent"]))
             await crafty.update_server_task(session.crafty_token, sid, tid, changes)
             updated = await crafty.get_server_task(session.crafty_token, sid, tid)
+        except HTTPException:
+            raise
         except CraftyError as exc:
             _raise_admin_error(exc, "Não foi possível atualizar a tarefa agendada.")
         return {"status": "ok", "server_id": sid, "task_id": tid, "task": updated}
@@ -1815,9 +1862,13 @@ def create_app(
             )
         try:
             me = await crafty.get_me(session.crafty_token)
-            if me.get("user_id") == uid:
+            me_uid = str(me.get("user_id") or "").strip()
+            if me_uid == str(uid):
                 raise HTTPException(status_code=400, detail="Você não pode remover sua própria conta ativa.")
             target = await crafty.get_user(session.crafty_token, uid)
+            me_username = str(me.get("username") or "").strip().lower()
+            if me_username and me_username == str(target.get("username") or "").strip().lower():
+                raise HTTPException(status_code=400, detail="Você não pode remover sua própria conta ativa.")
         except HTTPException:
             raise
         except CraftyError as exc:

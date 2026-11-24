@@ -8,11 +8,13 @@ Reproduz os contratos reais do Crafty Controller 4.9.0:
 - Perfil publico (CP-14): /api/v2/servers/{id}/public/.
 """
 import json
+import socket
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import app.crafty_client as crafty_client_mod
 from app.crafty_client import (
     CraftyClient,
     CraftyError,
@@ -22,6 +24,7 @@ from app.crafty_client import (
 from app.main import CSRF_HEADER_NAME, CSRF_HEADER_VALUE, create_app
 
 SRV = "11111111-2222-4333-8444-555555555555"
+SRV2 = "22222222-2222-4333-8444-555555555555"
 NOPERM = "99999999-2222-4333-8444-555555555555"
 TOKEN = "crafty-secret-jwt-admin"
 SECRET_WH_URL = "https://discord.com/api/webhooks/123456789/super-secret-token-9f2a"
@@ -31,10 +34,12 @@ CSRF = {CSRF_HEADER_NAME: CSRF_HEADER_VALUE, "Origin": "http://localhost:5173"}
 class FakeCraftyAdmin:
     def __init__(self) -> None:
         self.me_id = 1
+        self.me_id_as_str = False
         self.can_admin = True
         self.tasks: dict[int, dict] = {
             10: {
                 "schedule_id": 10,
+                "server_id": SRV,
                 "name": "Backup diario",
                 "enabled": True,
                 "action": "backup_server",
@@ -47,7 +52,23 @@ class FakeCraftyAdmin:
                 "one_time": False,
                 "parent": None,
                 "delay": 0,
-            }
+            },
+            99: {
+                "schedule_id": 99,
+                "server_id": SRV2,
+                "name": "Tarefa outro servidor",
+                "enabled": True,
+                "action": "restart_server",
+                "action_id": None,
+                "command": None,
+                "interval": 1,
+                "interval_type": "hours",
+                "start_time": "00:00",
+                "cron_string": "",
+                "one_time": False,
+                "parent": None,
+                "delay": 0,
+            },
         }
         self.next_task_id = 11
         self.webhooks: dict[int, dict] = {
@@ -127,13 +148,17 @@ class FakeCraftyAdmin:
                 return self.panel_override
             if request.url.params.get("id") == NOPERM:
                 return httpx.Response(403, text="Forbidden")
-            buttons = "".join(f'<button data-schedule-id="{tid}"></button>' for tid in self.tasks)
+            req_sid = request.url.params.get("id") or SRV
+            buttons = "".join(f'<button data-schedule-id="{tid}"></button>' for tid, t in self.tasks.items() if t.get("server_id", SRV) == req_sid)
             return httpx.Response(200, text=f"<html><body>{buttons}</body></html>")
 
         if request.headers.get("Authorization") != f"Bearer {TOKEN}":
             return httpx.Response(401, json={"status": "error", "error": "INVALID_TOKEN"})
         if path == "/api/v2/users/@me":
-            return httpx.Response(200, json={"status": "ok", "data": self.users[self.me_id]})
+            me_data = dict(self.users[self.me_id])
+            if self.me_id_as_str:
+                me_data["user_id"] = str(me_data["user_id"])
+            return httpx.Response(200, json={"status": "ok", "data": me_data})
 
         if path == f"/api/v2/servers/{NOPERM}" or path.startswith(f"/api/v2/servers/{NOPERM}/"):
             return httpx.Response(400, json={"status": "error", "error": "NOT_AUTHORIZED", "error_data": "perm"})
@@ -144,7 +169,7 @@ class FakeCraftyAdmin:
             body = json.loads(request.content)
             tid = self.next_task_id
             self.next_task_id += 1
-            self.tasks[tid] = {"schedule_id": tid, **body}
+            self.tasks[tid] = {"schedule_id": tid, "server_id": SRV, **body}
             return httpx.Response(200, json={"status": "ok", "data": {"schedule_id": tid}})
         if path.startswith(t_prefix + "/"):
             tid = int(path.rsplit("/", 1)[-1])
@@ -293,7 +318,7 @@ class FakeCraftyAdmin:
                 json={
                     "status": "ok",
                     "data": [
-                        {"level": "INFO", "time": "2026-11-24 10:00", "log_msg": "<b>login</b> ok", "user_name": "admin", "user_id": 1, "server_id": None},
+                        {"level": "INFO", "time": "2026-11-24 10:00", "log_msg": "<b>login</b> ok", "user_name": "<img src=x>admin", "user_id": 1, "server_id": "<script>x</script>" + SRV},
                         {"level": "INFO", "time": "2026-11-24 09:00", "log_msg": "second line", "user_name": "admin", "user_id": 1, "server_id": SRV},
                         {"level": "INFO", "time": "2026-11-24 08:00", "log_msg": "third line", "user_name": "admin", "user_id": 1, "server_id": SRV},
                     ],
@@ -301,6 +326,11 @@ class FakeCraftyAdmin:
             )
 
         return httpx.Response(404, json={"status": "error", "error": "NOT_FOUND"})
+
+
+@pytest.fixture(autouse=True)
+def _mock_public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crafty_client_mod, "_resolve_webhook_host", lambda host, port: ["162.159.135.232"])
 
 
 @pytest.fixture()
@@ -320,19 +350,45 @@ def test_webhook_url_ssrf_and_masking() -> None:
     assert masked == "discord.com/••••9f2a"
     assert "super-secret-token" not in masked
 
+    # IP publico canonico aceito
+    assert validate_webhook_url("https://1.1.1.1/hook") == "https://1.1.1.1/hook"
+
     for bad in (
         "http://discord.com/api/webhooks/1/2",
         "https://localhost/hook",
         "https://127.0.0.1/hook",
         "https://10.0.0.5/hook",
+        "https://100.64.0.1/hook",
         "https://169.254.169.254/latest/meta-data",
         "https://[::1]/hook",
+        "https://[::ffff:127.0.0.1]/hook",
         "https://service.internal/hook",
         "https://user:pass@discord.com/hook",
+        # M-F6-1: IPv4 decimal, hex, abreviado, octal e hostnames internos single-label
+        "https://2130706433/hook",
+        "https://0x7f000001/hook",
+        "https://127.1/hook",
+        "https://0177.0.0.1/hook",
+        "https://crafty:8443/api/v2/servers",
+        "https://redis/hook",
+        "https://metadata/computeMetadata/v1",
     ):
         with pytest.raises(CraftyError) as ei:
             validate_webhook_url(bad)
         assert ei.value.status_code == 400
+
+    # M-F6-1: DNS resolvendo para IP interno/privado ou falhando (fail-closed)
+    for bad_ips in (["127.0.0.1"], ["10.0.0.1"], ["::ffff:127.0.0.1"], ["169.254.169.254"], []):
+        with pytest.raises(CraftyError) as ei:
+            validate_webhook_url("https://webhook.example.com/hook", resolver=lambda h, p, ips=bad_ips: ips)
+        assert ei.value.status_code == 400
+
+    def _dns_fail(host: str, port: int) -> list[str]:
+        raise socket.gaierror("DNS failure")
+
+    with pytest.raises(CraftyError) as ei:
+        validate_webhook_url("https://webhook.example.com/hook", resolver=_dns_fail)
+    assert ei.value.status_code == 400
 
 
 # ---------- CP-10: tarefas agendadas ----------
@@ -359,6 +415,33 @@ def test_tasks_crud_validation_and_anti_false_success(env) -> None:
     assert cr.json()["task"]["cron_string"] == "0 4 * * *"
 
     assert tc.patch(f"/api/servers/{SRV}/tasks/{tid}", json={}, headers=CSRF).status_code == 400
+    # Duas-Caras: PATCH revalida coerencia cruzada no estado mesclado
+    assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"action": "command"}, headers=CSRF).status_code == 422
+    assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"interval_type": "reaction"}, headers=CSRF).status_code == 422
+    assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"interval_type": ""}, headers=CSRF).status_code == 422
+    assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"interval_type": "reaction", "parent": 10}, headers=CSRF).status_code == 422
+
+    # B-F6-2: IDOR em tarefa de outro servidor (task 99 pertence a SRV2)
+    assert tc.patch(f"/api/servers/{SRV}/tasks/99", json={"enabled": False}, headers=CSRF).status_code == 404
+    assert tc.delete(f"/api/servers/{SRV}/tasks/99", headers=CSRF).status_code == 404
+    assert tc.post(
+        f"/api/servers/{SRV}/tasks",
+        json={"name": "Chain IDOR", "action": "restart_server", "interval_type": "reaction", "parent": 99},
+        headers=CSRF,
+    ).status_code == 404
+    assert tc.patch(
+        f"/api/servers/{SRV}/tasks/10",
+        json={"interval_type": "reaction", "parent": 99},
+        headers=CSRF,
+    ).status_code == 404
+    # parent valido do mesmo servidor funciona
+    chain = tc.post(
+        f"/api/servers/{SRV}/tasks",
+        json={"name": "Chain OK", "action": "restart_server", "interval_type": "reaction", "parent": 10},
+        headers=CSRF,
+    )
+    assert chain.status_code == 201
+
     up = tc.patch(f"/api/servers/{SRV}/tasks/{tid}", json={"enabled": False}, headers=CSRF)
     assert up.status_code == 200 and up.json()["task"]["enabled"] is False
 
@@ -399,6 +482,7 @@ def test_webhooks_crud_masking_ssrf_and_test_action(env) -> None:
     assert cr.json()["webhook"]["url_masked"] == "hooks.slack.com/••••9876"
 
     # editar sem url mantem url atual; editar com url vazia tambem mantem
+    assert tc.patch(f"/api/servers/{SRV}/webhooks/{wid}", json={"name": "   "}, headers=CSRF).status_code == 422
     up = tc.patch(f"/api/servers/{SRV}/webhooks/{wid}", json={"name": "Ops 2", "url": ""}, headers=CSRF)
     assert up.status_code == 200 and fake.webhooks[wid]["url"] == "https://hooks.slack.com/services/T0/B0/xyz9876"
 
@@ -433,8 +517,17 @@ def test_users_crud_self_delete_block_and_sanitization(env) -> None:
     uid = cr.json()["user_id"]
     assert tc.post("/api/admin/users", json={"username": "novo_op", "password": "Password123!"}, headers=CSRF).status_code == 409
 
-    # auto-exclusao bloqueada (user_id == 1)
+    # Duas-Caras: PATCH com password="" normaliza para None e mantem senha atual; senha curta segue 422
+    assert tc.patch("/api/admin/users/2", json={"password": "short"}, headers=CSRF).status_code == 422
+    up_user = tc.patch("/api/admin/users/2", json={"password": "", "enabled": False}, headers=CSRF)
+    assert up_user.status_code == 200 and up_user.json()["user"]["enabled"] is False
+    assert fake.users[2]["password"] == "$2b$12$another_secret_hash"
+
+    # auto-exclusao bloqueada (user_id int e tambem string B-F6-1)
     assert tc.request("DELETE", "/api/admin/users/1", json={"confirm": True, "confirm_username": "admin"}, headers=CSRF).status_code == 400
+    fake.me_id_as_str = True
+    assert tc.request("DELETE", "/api/admin/users/1", json={"confirm": True, "confirm_username": "admin"}, headers=CSRF).status_code == 400
+    fake.me_id_as_str = False
 
     # exclusao exige confirm=true + confirm_username exato
     assert tc.request("DELETE", f"/api/admin/users/{uid}", json={"confirm": False, "confirm_username": "novo_op"}, headers=CSRF).status_code == 400
@@ -491,6 +584,8 @@ def test_host_stats_audit_logs_and_public_profile(env) -> None:
     assert lg.status_code == 200
     entries = lg.json()["entries"]
     assert len(entries) == 2 and entries[0]["message"] == "login ok" and "<b>" not in lg.text
+    assert entries[0]["user_name"] == "admin" and "<img" not in lg.text
+    assert entries[0]["server_id"] == f"x{SRV}" and "<script>" not in lg.text
 
     # fontes nao implementadas no Crafty 4.9.0 -> 400
     assert tc.get("/api/admin/logs/session").status_code == 400

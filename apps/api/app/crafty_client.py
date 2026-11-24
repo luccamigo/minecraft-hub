@@ -3,8 +3,10 @@ import html as html_lib
 import json
 import json as _json
 import re
+import socket
 import ssl
 import uuid
+from collections.abc import Callable
 from html.parser import HTMLParser
 from typing import Any
 import ipaddress
@@ -115,7 +117,53 @@ MAX_AUDIT_LOG_BYTES = 4 * 1024 * 1024
 _SCHEDULE_ID_RE = re.compile(r'data-schedule-id="([0-9]+)"')
 
 
-def validate_webhook_url(raw_url: Any) -> str:
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_PUBLIC_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+_NUMERIC_OR_HEX_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".localdomain", ".lan", ".home", ".arpa")
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_disallowed_ip(ip.ipv4_mapped)
+        if ip.sixtofour is not None and _is_disallowed_ip(ip.sixtofour):
+            return True
+        if ip.teredo is not None and (
+            _is_disallowed_ip(ip.teredo[0]) or _is_disallowed_ip(ip.teredo[1])
+        ):
+            return True
+    return (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _default_resolve_webhook_host(host: str, port: int) -> list[str]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr:
+            ip_str = str(sockaddr[0])
+            if ip_str not in ips:
+                ips.append(ip_str)
+    return ips
+
+
+_resolve_webhook_host: Callable[[str, int], list[str]] = _default_resolve_webhook_host
+
+
+def validate_webhook_url(
+    raw_url: Any,
+    *,
+    resolver: Callable[[str, int], list[str]] | None = None,
+) -> str:
     if not isinstance(raw_url, str):
         raise CraftyError(400, "INVALID_URL", "URL do webhook inválida.")
     url = raw_url.strip()
@@ -126,22 +174,59 @@ def validate_webhook_url(raw_url: Any) -> str:
         raise CraftyError(400, "INVALID_URL", "A URL do webhook deve usar https:// e um host válido.")
     if parsed.username or parsed.password:
         raise CraftyError(400, "INVALID_URL", "A URL do webhook não pode conter credenciais embutidas.")
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise CraftyError(400, "INVALID_URL", "Porta inválida na URL do webhook.") from exc
+
     host = parsed.hostname.lower().rstrip(".")
-    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith(_BLOCKED_HOST_SUFFIXES):
         raise CraftyError(400, "SSRF_BLOCKED", "URLs apontando para hosts internos ou locais não são permitidas.")
+
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is not None and (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    ):
-        raise CraftyError(400, "SSRF_BLOCKED", "URLs apontando para IPs internos, privados ou de metadados não são permitidas.")
+
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv4Address) and host != str(ip):
+            raise CraftyError(400, "SSRF_BLOCKED", "Codificações alternativas de endereço IP não são permitidas.")
+        if _is_disallowed_ip(ip):
+            raise CraftyError(400, "SSRF_BLOCKED", "URLs apontando para IPs internos, privados ou de metadados não são permitidas.")
+        return url
+
+    # Bloqueia codificacoes alternativas de IPv4 (decimal, hex, octal, abreviado como 127.1 ou 0177.0.0.1)
+    labels = host.split(".")
+    if all(_NUMERIC_OR_HEX_LABEL_RE.fullmatch(lbl) for lbl in labels):
+        raise CraftyError(400, "SSRF_BLOCKED", "Codificações alternativas de endereço IP não são permitidas.")
+    try:
+        socket.inet_aton(host)
+    except OSError:
+        pass
+    else:
+        raise CraftyError(400, "SSRF_BLOCKED", "Codificações alternativas de endereço IP não são permitidas.")
+
+    # Exige FQDN publico valido (bloqueia hostnames single-label como crafty, redis, metadata)
+    if len(labels) < 2 or len(host) > 253:
+        raise CraftyError(400, "SSRF_BLOCKED", "A URL do webhook deve usar um domínio público completo (FQDN).")
+    if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels) or not _PUBLIC_TLD_RE.fullmatch(labels[-1]):
+        raise CraftyError(400, "SSRF_BLOCKED", "Host inválido ou interno na URL do webhook.")
+
+    # Valida IPs resolvidos por DNS (fail-closed contra DNS apontando para faixa proibida)
+    resolve_fn = resolver or _resolve_webhook_host
+    try:
+        resolved_ips = resolve_fn(host, port)
+    except OSError as exc:
+        raise CraftyError(400, "SSRF_BLOCKED", "Não foi possível resolver o domínio do webhook.") from exc
+    if not resolved_ips:
+        raise CraftyError(400, "SSRF_BLOCKED", "Não foi possível resolver o domínio do webhook.")
+    for ip_str in resolved_ips:
+        try:
+            resolved_ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise CraftyError(400, "SSRF_BLOCKED", "Endereço IP resolvido inválido para o webhook.") from exc
+        if _is_disallowed_ip(resolved_ip):
+            raise CraftyError(400, "SSRF_BLOCKED", "O domínio do webhook resolve para um endereço IP interno ou proibido.")
     return url
 
 
@@ -283,13 +368,15 @@ def normalize_host_stats(raw: dict[str, Any]) -> dict[str, Any]:
 def normalize_audit_entry(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
+    raw_user_name = clean_sentinel(raw.get("user_name"))
+    raw_server_id = clean_sentinel(raw.get("server_id"))
     return {
         "level": sanitize_log_line(raw.get("level") or "INFO"),
         "time": clean_sentinel(raw.get("time")),
         "message": sanitize_log_line(raw.get("log_msg") or raw.get("message") or ""),
-        "user_name": clean_sentinel(raw.get("user_name")),
+        "user_name": sanitize_log_line(raw_user_name) if raw_user_name is not None else None,
         "user_id": raw.get("user_id") if isinstance(raw.get("user_id"), int) else None,
-        "server_id": clean_sentinel(raw.get("server_id")),
+        "server_id": sanitize_log_line(raw_server_id) if raw_server_id is not None else None,
     }
 
 
@@ -951,6 +1038,11 @@ class CraftyClient:
         body = await self._request("GET", f"/api/v2/servers/{server_id}/tasks/{task_id}/", token=token)
         raw = body.get("data") if "status" in body and isinstance(body.get("data"), dict) else body
         if not raw or not raw.get("schedule_id"):
+            raise CraftyError(404, "TASK_NOT_FOUND", "Tarefa agendada não encontrada.")
+        raw_sid = raw.get("server_id")
+        if isinstance(raw_sid, dict):
+            raw_sid = raw_sid.get("server_id")
+        if raw_sid is not None and str(raw_sid).strip() and str(raw_sid).strip().lower() != server_id.lower():
             raise CraftyError(404, "TASK_NOT_FOUND", "Tarefa agendada não encontrada.")
         return normalize_task(raw)
 
