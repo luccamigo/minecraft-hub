@@ -7,7 +7,8 @@ import ssl
 import uuid
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import quote
+import ipaddress
+from urllib.parse import quote, urlparse
 import httpx
 
 _SENTINEL_STRINGS = frozenset({"false", "none", "null", ""})
@@ -87,6 +88,209 @@ _BACKUP_FILE_PATTERNS = {
 
 _ARCHIVE_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.zip", re.IGNORECASE)
 _JAR_SEG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}")
+
+
+SERVER_PERMISSIONS_ORDER = (
+    "COMMANDS",
+    "TERMINAL",
+    "LOGS",
+    "SCHEDULE",
+    "BACKUP",
+    "FILES",
+    "CONFIG",
+    "PLAYERS",
+)
+CRAFTY_PERMISSIONS_ORDER = ("SERVER_CREATION", "USER_CONFIG", "ROLES_CONFIG")
+WEBHOOK_PROVIDERS = ("Discord", "Mattermost", "Slack", "Teams")
+WEBHOOK_TRIGGERS = (
+    "start_server",
+    "stop_server",
+    "crash_detected",
+    "backup_server",
+    "jar_update",
+    "send_command",
+    "kill",
+)
+MAX_AUDIT_LOG_BYTES = 4 * 1024 * 1024
+_SCHEDULE_ID_RE = re.compile(r'data-schedule-id="([0-9]+)"')
+
+
+def validate_webhook_url(raw_url: Any) -> str:
+    if not isinstance(raw_url, str):
+        raise CraftyError(400, "INVALID_URL", "URL do webhook inválida.")
+    url = raw_url.strip()
+    if not url or len(url) > 2048 or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in url):
+        raise CraftyError(400, "INVALID_URL", "URL do webhook inválida.")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise CraftyError(400, "INVALID_URL", "A URL do webhook deve usar https:// e um host válido.")
+    if parsed.username or parsed.password:
+        raise CraftyError(400, "INVALID_URL", "A URL do webhook não pode conter credenciais embutidas.")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+        raise CraftyError(400, "SSRF_BLOCKED", "URLs apontando para hosts internos ou locais não são permitidas.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        raise CraftyError(400, "SSRF_BLOCKED", "URLs apontando para IPs internos, privados ou de metadados não são permitidas.")
+    return url
+
+
+def mask_webhook_url(raw_url: Any) -> str | None:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return None
+    parsed = urlparse(raw_url.strip())
+    host = parsed.hostname or ""
+    if not host:
+        return "URL configurada (oculta)"
+    tail = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+    suffix = tail[-4:] if len(tail) >= 4 else ""
+    return f"{host}/••••{suffix}" if suffix else f"{host}/••••"
+
+
+def normalize_webhook(webhook_id: Any, raw: dict[str, Any]) -> dict[str, Any]:
+    raw_triggers = raw.get("trigger")
+    if isinstance(raw_triggers, str):
+        triggers = [t.strip() for t in raw_triggers.split(",") if t.strip()]
+    elif isinstance(raw_triggers, list):
+        triggers = [str(t).strip() for t in raw_triggers if str(t).strip()]
+    else:
+        triggers = []
+    raw_url = raw.get("url")
+    return {
+        "webhook_id": int(webhook_id),
+        "webhook_type": str(raw.get("webhook_type") or ""),
+        "name": str(raw.get("name") or ""),
+        "bot_name": str(raw.get("bot_name") or ""),
+        "trigger": triggers,
+        "body": str(raw.get("body") or ""),
+        "color": str(raw.get("color") or "#005cd1"),
+        "enabled": bool(raw.get("enabled", True)),
+        "has_url": bool(isinstance(raw_url, str) and raw_url.strip()),
+        "url_masked": mask_webhook_url(raw_url),
+    }
+
+
+def normalize_task(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schedule_id": int(raw.get("schedule_id") or 0),
+        "name": str(raw.get("name") or ""),
+        "enabled": bool(raw.get("enabled", True)),
+        "action": str(raw.get("action") or ""),
+        "action_id": str(raw["action_id"]) if raw.get("action_id") else None,
+        "command": str(raw["command"]) if raw.get("command") is not None else None,
+        "interval": int(raw.get("interval") or 0),
+        "interval_type": str(raw.get("interval_type") or ""),
+        "start_time": str(raw.get("start_time") or ""),
+        "cron_string": str(raw.get("cron_string") or ""),
+        "one_time": bool(raw.get("one_time", False)),
+        "parent": int(raw["parent"]) if raw.get("parent") is not None else None,
+        "delay": int(raw.get("delay") or 0),
+    }
+
+
+def parse_schedule_ids_page(page: str) -> list[int]:
+    seen: list[int] = []
+    for match in _SCHEDULE_ID_RE.findall(page):
+        sid = int(match)
+        if sid not in seen:
+            seen.append(sid)
+    return seen
+
+
+def normalize_user(raw: dict[str, Any]) -> dict[str, Any]:
+    """Nunca expoe hash de senha, valid_tokens_from, pfp do host ou chaves de API."""
+    roles = raw.get("roles")
+    norm_roles: list[int] = []
+    if isinstance(roles, list):
+        for r in roles:
+            if isinstance(r, int):
+                norm_roles.append(r)
+            elif isinstance(r, dict) and r.get("role_id") is not None:
+                norm_roles.append(int(r["role_id"]))
+    return {
+        "user_id": int(raw.get("user_id") or 0),
+        "username": str(raw.get("username") or ""),
+        "email": clean_sentinel(raw.get("email")),
+        "enabled": bool(raw.get("enabled", True)),
+        "superuser": bool(raw.get("superuser", False)),
+        "lang": str(raw.get("lang") or "en_EN"),
+        "created": clean_sentinel(raw.get("created")),
+        "last_login": clean_sentinel(raw.get("last_login")),
+        "roles": norm_roles,
+    }
+
+
+def normalize_role(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "role_id": int(raw.get("role_id") or 0),
+        "role_name": str(raw.get("role_name") or ""),
+        "mfa_required": bool(raw.get("mfa_required", False)),
+        "created": clean_sentinel(raw.get("created")),
+        "last_update": clean_sentinel(raw.get("last_update")),
+    }
+
+
+def normalize_host_stats(raw: dict[str, Any]) -> dict[str, Any]:
+    disks: list[dict[str, Any]] = []
+    raw_disks = raw.get("disk_json")
+    parsed_disks: Any = []
+    if isinstance(raw_disks, list):
+        parsed_disks = raw_disks
+    elif isinstance(raw_disks, str) and raw_disks.strip():
+        for loader in (json.loads, ast.literal_eval):
+            try:
+                parsed_disks = loader(raw_disks)
+                break
+            except (ValueError, SyntaxError):
+                continue
+    if isinstance(parsed_disks, list):
+        for idx, item in enumerate(parsed_disks):
+            if not isinstance(item, dict):
+                continue
+            disks.append(
+                {
+                    "volume": f"volume-{idx + 1}",
+                    "fs": clean_sentinel(item.get("fs")),
+                    "used": clean_sentinel(item.get("used")),
+                    "total": clean_sentinel(item.get("total")),
+                    "percent_used": round(float(item.get("percent_used") or 0.0), 2),
+                }
+            )
+    return {
+        "time": clean_sentinel(raw.get("time")),
+        "boot_time": clean_sentinel(raw.get("boot_time")),
+        "cpu_usage": round(float(raw.get("cpu_usage") or 0.0), 2),
+        "cpu_cores": int(raw.get("cpu_cores") or 0),
+        "cpu_cur_freq": round(float(raw.get("cpu_cur_freq") or 0.0), 2),
+        "cpu_max_freq": round(float(raw.get("cpu_max_freq") or 0.0), 2),
+        "mem_percent": round(float(raw.get("mem_percent") or 0.0), 2),
+        "mem_usage": format_mem_display(raw.get("mem_usage")),
+        "mem_total": format_mem_display(raw.get("mem_total")),
+        "disks": disks,
+    }
+
+
+def normalize_audit_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "level": sanitize_log_line(raw.get("level") or "INFO"),
+        "time": clean_sentinel(raw.get("time")),
+        "message": sanitize_log_line(raw.get("log_msg") or raw.get("message") or ""),
+        "user_name": clean_sentinel(raw.get("user_name")),
+        "user_id": raw.get("user_id") if isinstance(raw.get("user_id"), int) else None,
+        "server_id": clean_sentinel(raw.get("server_id")),
+    }
 
 
 def validate_import_zip_name(name: Any) -> str:
@@ -709,6 +913,205 @@ class CraftyClient:
                     mapped = status if status >= 400 else 400
                 raise CraftyError(mapped, err_code, err_detail)
         return raw, content_type
+
+    # ------------------------------------------------------------ admin & parity (F2-06)
+    async def list_server_tasks(self, token: str, server_id: str) -> list[dict[str, Any]]:
+        """Crafty 4.9.0 tem bug em GET /tasks/ (500); lista IDs via /panel/server_detail e busca cada tarefa."""
+        status, headers, raw = await self._bounded_get(
+            token,
+            "GET",
+            "/panel/server_detail",
+            max_bytes=MAX_PANEL_BYTES,
+            timeout=15.0,
+            params={"id": server_id, "subpage": "schedules"},
+            headers={"Accept": "text/html", "Cookie": f"token={token}"},
+        )
+        if 300 <= status < 400:
+            if "login" in headers.get("location", ""):
+                raise CraftyError(401, "INVALID_TOKEN", "Sessão do Crafty inválida.")
+            raise CraftyError(403, "NOT_AUTHORIZED", "Sem permissão para listar tarefas.")
+        if status in (401, 403):
+            raise CraftyError(status, "NOT_AUTHORIZED" if status == 403 else "INVALID_TOKEN", "Acesso negado.")
+        if status == 404:
+            raise CraftyError(404, "NOT_FOUND", "Servidor não encontrado.")
+        if status >= 400:
+            raise CraftyError(502, "TASKS_UNAVAILABLE", "Não foi possível listar as tarefas agendadas.")
+        ids = parse_schedule_ids_page(raw.decode("utf-8", errors="replace"))
+        tasks: list[dict[str, Any]] = []
+        for tid in ids:
+            try:
+                tasks.append(await self.get_server_task(token, server_id, tid))
+            except CraftyError as exc:
+                if exc.status_code == 404:
+                    continue
+                raise
+        return tasks
+
+    async def get_server_task(self, token: str, server_id: str, task_id: int) -> dict[str, Any]:
+        body = await self._request("GET", f"/api/v2/servers/{server_id}/tasks/{task_id}/", token=token)
+        raw = body.get("data") if "status" in body and isinstance(body.get("data"), dict) else body
+        if not raw or not raw.get("schedule_id"):
+            raise CraftyError(404, "TASK_NOT_FOUND", "Tarefa agendada não encontrada.")
+        return normalize_task(raw)
+
+    async def create_server_task(self, token: str, server_id: str, payload: dict[str, Any]) -> int:
+        resp = await self._request("POST", f"/api/v2/servers/{server_id}/tasks/", token=token, json=payload)
+        data = resp.get("data")
+        tid = data.get("schedule_id") if isinstance(data, dict) else None
+        if not isinstance(tid, int):
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID da tarefa criada.")
+        return tid
+
+    async def update_server_task(self, token: str, server_id: str, task_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("PATCH", f"/api/v2/servers/{server_id}/tasks/{task_id}/", token=token, json=payload)
+
+    async def delete_server_task(self, token: str, server_id: str, task_id: int) -> dict[str, Any]:
+        return await self._request("DELETE", f"/api/v2/servers/{server_id}/tasks/{task_id}/", token=token)
+
+    async def list_server_webhooks(self, token: str, server_id: str) -> list[dict[str, Any]]:
+        resp = await self._request("GET", f"/api/v2/servers/{server_id}/webhook/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            return []
+        items: list[dict[str, Any]] = []
+        for key, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            wid = val.get("id") or key
+            try:
+                items.append(normalize_webhook(int(wid), val))
+            except (TypeError, ValueError):
+                continue
+        items.sort(key=lambda w: w["webhook_id"])
+        return items
+
+    async def create_server_webhook(self, token: str, server_id: str, payload: dict[str, Any]) -> int:
+        resp = await self._request("POST", f"/api/v2/servers/{server_id}/webhook/", token=token, json=payload)
+        data = resp.get("data")
+        wid = data.get("webhook_id") if isinstance(data, dict) else None
+        if not isinstance(wid, int):
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do webhook criado.")
+        return wid
+
+    async def update_server_webhook(
+        self, token: str, server_id: str, webhook_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PATCH", f"/api/v2/servers/{server_id}/webhook/{webhook_id}/", token=token, json=payload
+        )
+
+    async def test_server_webhook(self, token: str, server_id: str, webhook_id: int) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v2/servers/{server_id}/webhook/{webhook_id}/", token=token)
+
+    async def delete_server_webhook(self, token: str, server_id: str, webhook_id: int) -> dict[str, Any]:
+        return await self._request("DELETE", f"/api/v2/servers/{server_id}/webhook/{webhook_id}/", token=token)
+
+    async def list_users(self, token: str) -> list[dict[str, Any]]:
+        resp = await self._request("GET", "/api/v2/users/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, list):
+            return []
+        return [normalize_user(u) for u in raw if isinstance(u, dict)]
+
+    async def get_user(self, token: str, user_id: int) -> dict[str, Any]:
+        resp = await self._request("GET", f"/api/v2/users/{user_id}/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            raise CraftyError(404, "USER_NOT_FOUND", "Usuário não encontrado.")
+        return normalize_user(raw)
+
+    async def create_user(self, token: str, payload: dict[str, Any]) -> int:
+        resp = await self._request("POST", "/api/v2/users/", token=token, json=payload)
+        data = resp.get("data")
+        uid = data.get("user_id") if isinstance(data, dict) else None
+        if not isinstance(uid, int):
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do usuário criado.")
+        return uid
+
+    async def update_user(self, token: str, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("PATCH", f"/api/v2/users/{user_id}/", token=token, json=payload)
+
+    async def delete_user(self, token: str, user_id: int) -> dict[str, Any]:
+        return await self._request("DELETE", f"/api/v2/users/{user_id}/", token=token)
+
+    async def list_roles(self, token: str) -> list[dict[str, Any]]:
+        resp = await self._request("GET", "/api/v2/roles/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, list):
+            return []
+        return [normalize_role(r) for r in raw if isinstance(r, dict)]
+
+    async def get_role(self, token: str, role_id: int) -> dict[str, Any]:
+        resp = await self._request("GET", f"/api/v2/roles/{role_id}/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            raise CraftyError(404, "ROLE_NOT_FOUND", "Papel não encontrado.")
+        role = normalize_role(raw)
+        try:
+            srv_resp = await self._request("GET", f"/api/v2/roles/{role_id}/servers/", token=token)
+            srvs = srv_resp.get("data")
+            role["servers"] = srvs if isinstance(srvs, list) else []
+        except CraftyError:
+            role["servers"] = []
+        try:
+            usr_resp = await self._request("GET", f"/api/v2/roles/{role_id}/users/", token=token)
+            usrs = usr_resp.get("data")
+            role["user_ids"] = [int(u) for u in usrs if isinstance(u, int)] if isinstance(usrs, list) else []
+        except CraftyError:
+            role["user_ids"] = []
+        return role
+
+    async def create_role(self, token: str, payload: dict[str, Any]) -> int:
+        resp = await self._request("POST", "/api/v2/roles/", token=token, json=payload)
+        data = resp.get("data")
+        rid = data.get("role_id") if isinstance(data, dict) else None
+        if not isinstance(rid, int):
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do papel criado.")
+        return rid
+
+    async def update_role(self, token: str, role_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("PATCH", f"/api/v2/roles/{role_id}/", token=token, json=payload)
+
+    async def delete_role(self, token: str, role_id: int) -> dict[str, Any]:
+        return await self._request("DELETE", f"/api/v2/roles/{role_id}/", token=token)
+
+    async def list_server_users(self, token: str, server_id: str) -> list[int]:
+        resp = await self._request("GET", f"/api/v2/servers/{server_id}/users/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, list):
+            return []
+        return [int(u) for u in raw if isinstance(u, int)]
+
+    async def get_host_stats(self, token: str) -> dict[str, Any]:
+        resp = await self._request("GET", "/api/v2/crafty/stats/", token=token)
+        raw = resp.get("data")
+        return normalize_host_stats(raw if isinstance(raw, dict) else {})
+
+    async def get_audit_logs(self, token: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "GET", "/api/v2/crafty/logs/audit/", token=token, max_bytes=MAX_AUDIT_LOG_BYTES, timeout=15.0
+        )
+        raw = resp.get("data")
+        if not isinstance(raw, list):
+            return []
+        entries: list[dict[str, Any]] = []
+        for item in raw[:limit]:
+            norm = normalize_audit_entry(item)
+            if norm is not None:
+                entries.append(norm)
+        return entries
+
+    async def get_server_public(self, token: str, server_id: str) -> dict[str, Any]:
+        resp = await self._request("GET", f"/api/v2/servers/{server_id}/public/", token=token)
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            raise CraftyError(404, "NOT_FOUND", "Servidor não encontrado.")
+        return {
+            "server_id": str(raw.get("server_id") or server_id),
+            "server_name": str(raw.get("server_name") or ""),
+            "type": clean_sentinel(raw.get("type")),
+            "created": clean_sentinel(raw.get("created")),
+        }
 
     # -------------------------------------------------------- server lifecycle (F2-05)
     async def get_jar_catalog(self, token: str) -> list[dict[str, Any]]:
