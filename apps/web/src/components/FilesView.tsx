@@ -53,9 +53,9 @@ interface Editor {
 }
 
 const btn =
-  "btn-press inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50";
+  "btn-press inline-flex min-h-11 sm:min-h-10 sm:h-10 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]";
 const iconBtn =
-  "btn-press inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50";
+  "btn-press inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]";
 
 export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewProps) {
   const [dir, setDir] = useState("");
@@ -69,6 +69,43 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
   const [editor, setEditor] = useState<Editor | null>(null);
   const [editorBusy, setEditorBusy] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
+  const discardDialogRef = useRef<HTMLDialogElement | null>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const dlg = discardDialogRef.current;
+    if (!dlg) return;
+    if (discardAction) {
+      if (typeof dlg.showModal === "function") {
+        if (!dlg.open) dlg.showModal();
+      } else {
+        dlg.setAttribute("open", "");
+      }
+    } else if (typeof dlg.close === "function") {
+      if (dlg.open) dlg.close();
+    } else {
+      dlg.removeAttribute("open");
+    }
+  }, [discardAction]);
+
+  useEffect(() => {
+    const dlg = deleteDialogRef.current;
+    if (!dlg) return;
+    if (pending?.kind === "delete") {
+      if (typeof dlg.showModal === "function") {
+        if (!dlg.open) dlg.showModal();
+      } else {
+        dlg.setAttribute("open", "");
+      }
+      deleteCancelRef.current?.focus();
+    } else if (typeof dlg.close === "function") {
+      if (dlg.open) dlg.close();
+    } else {
+      dlg.removeAttribute("open");
+    }
+  }, [pending]);
 
   const fail = useCallback(
     (err: unknown, fallback: string): string => {
@@ -105,20 +142,24 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
 
   const dirty = editor !== null && editor.draft !== editor.original;
 
-  function confirmDiscard(): boolean {
-    return !dirty || window.confirm("Descartar as alterações não salvas deste arquivo?");
+  function runWithDiscardGuard(action: () => void) {
+    if (!dirty) {
+      action();
+      return;
+    }
+    setDiscardAction(() => action);
   }
 
   function navigate(path: string) {
-    if (!confirmDiscard()) return;
-    setEditor(null);
-    setPending(null);
-    setNotice(null);
-    void load(path);
+    runWithDiscardGuard(() => {
+      setEditor(null);
+      setPending(null);
+      setNotice(null);
+      void load(path);
+    });
   }
 
-  async function openFile(entry: FileEntry) {
-    if (!confirmDiscard()) return;
+  async function openFileNow(entry: FileEntry) {
     setNotice(null);
     setEditorBusy(true);
     try {
@@ -136,6 +177,12 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
     } finally {
       setEditorBusy(false);
     }
+  }
+
+  function openFile(entry: FileEntry) {
+    runWithDiscardGuard(() => {
+      void openFileNow(entry);
+    });
   }
 
   async function handleSave(overwrite: boolean) {
@@ -319,65 +366,42 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
         </div>
       </div>
 
-      {pending && (
+      {pending && pending.kind !== "delete" && (
         <form
           onSubmit={(e) => void handlePending(e)}
-          aria-label={
-            pending.kind === "delete"
-              ? "Confirmar exclusão"
-              : pending.kind === "rename"
-                ? "Renomear item"
-                : "Criar item"
-          }
-          className={`border-b px-4 py-3 sm:px-5 ${
-            pending.kind === "delete"
-              ? "border-rose-500/25 bg-rose-500/10"
-              : "border-white/[0.07] bg-[#0c0f15]"
-          }`}
+          aria-label={pending.kind === "rename" ? "Renomear item" : "Criar item"}
+          className="border-b border-white/[0.07] bg-[#0c0f15] px-4 py-3 sm:px-5"
         >
-          {pending.kind === "delete" ? (
-            <p className="text-sm text-rose-100">
-              Excluir <strong className="font-semibold">{pending.entry.name}</strong>
-              {pending.entry.isDir ? " e todo o conteúdo da pasta" : ""}? Esta ação não pode ser desfeita.
-            </p>
-          ) : (
-            <div>
-              <label htmlFor="files-name-input" className="text-xs font-medium text-zinc-400">
-                {pending.kind === "create-dir"
-                  ? "Nome da nova pasta"
-                  : pending.kind === "create-file"
-                    ? "Nome do novo arquivo"
-                    : "Novo nome"}
-              </label>
-              <input
-                id="files-name-input"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                autoFocus
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={255}
-                className="mt-1.5 h-11 w-full rounded-xl border border-white/10 bg-[#050709] px-3.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-          )}
+          <div>
+            <label htmlFor="files-name-input" className="text-xs font-medium text-zinc-400">
+              {pending.kind === "create-dir"
+                ? "Nome da nova pasta"
+                : pending.kind === "create-file"
+                  ? "Nome do novo arquivo"
+                  : "Novo nome"}
+            </label>
+            <input
+              id="files-name-input"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={255}
+              className="mt-1.5 h-11 w-full rounded-xl border border-white/10 bg-[#050709] px-3.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 sm:text-sm"
+            />
+          </div>
           <div className="mt-3 flex flex-wrap justify-end gap-2">
             <button type="button" className={btn} onClick={() => setPending(null)} disabled={busy}>
               Cancelar
             </button>
             <button
               type="submit"
-              disabled={busy || (pending.kind !== "delete" && nameInput.trim() === "")}
-              className={`btn-press inline-flex h-10 items-center gap-1.5 rounded-lg px-4 text-sm font-semibold disabled:opacity-50 ${
-                pending.kind === "delete"
-                  ? "bg-rose-500 text-white hover:bg-rose-400"
-                  : "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
-              }`}
+              disabled={busy || nameInput.trim() === ""}
+              className="btn-press inline-flex min-h-11 sm:min-h-10 sm:h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:opacity-50"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              <span>
-                {pending.kind === "delete" ? "Excluir" : pending.kind === "rename" ? "Renomear" : "Criar"}
-              </span>
+              <span>{pending.kind === "rename" ? "Renomear" : "Criar"}</span>
             </button>
           </div>
         </form>
@@ -528,7 +552,7 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
               className={iconBtn}
               aria-label="Fechar editor"
               onClick={() => {
-                if (confirmDiscard()) setEditor(null);
+                runWithDiscardGuard(() => setEditor(null));
               }}
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -570,7 +594,7 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
             value={editor.draft}
             onChange={(e) => setEditor({ ...editor, draft: e.target.value })}
             spellCheck={false}
-            className="mt-3 h-72 w-full resize-y rounded-xl border border-white/10 bg-[#050709] p-3 font-mono text-base leading-relaxed text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-xs"
+            className="mt-3 h-72 w-full resize-y rounded-xl border border-white/10 bg-[#050709] p-3 font-mono text-base leading-relaxed text-zinc-100 focus:border-emerald-500/50 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 sm:text-xs"
           />
           <div className="mt-3 flex justify-end">
             <button
@@ -588,6 +612,104 @@ export function FilesView({ serverId, serverName, onUnauthorized }: FilesViewPro
             </button>
           </div>
         </div>
+      )}
+
+      {pending?.kind === "delete" && (
+        <dialog
+          ref={deleteDialogRef}
+          aria-modal="true"
+          aria-labelledby="files-delete-title"
+          onCancel={(e) => {
+            e.preventDefault();
+            if (!busy) setPending(null);
+          }}
+          className="hub-dialog"
+        >
+          <form
+            aria-label="Confirmar exclusão"
+            onSubmit={(e) => void handlePending(e)}
+            className="modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#141822] p-6 shadow-2xl shadow-black/60"
+          >
+            <h3
+              id="files-delete-title"
+              className="text-base font-semibold text-zinc-100"
+            >
+              Confirmar exclusão
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+              Excluir{" "}
+              <span className="font-mono text-zinc-100">
+                {pending.entry.path}
+              </span>{" "}
+              de {serverName}? Esta ação não pode ser desfeita.
+            </p>
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                ref={deleteCancelRef}
+                type="button"
+                className={btn}
+                onClick={() => setPending(null)}
+                disabled={busy}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className={`btn-press inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]`}
+              >
+                {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <span>Excluir</span>
+              </button>
+            </div>
+          </form>
+        </dialog>
+      )}
+
+      {discardAction && (
+        <dialog
+          ref={discardDialogRef}
+          aria-modal="true"
+          aria-labelledby="files-discard-title"
+          onCancel={(e) => {
+            e.preventDefault();
+            setDiscardAction(null);
+          }}
+          className="hub-dialog"
+        >
+          <div className="modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#141822] p-6 shadow-2xl shadow-black/60">
+            <h3
+              id="files-discard-title"
+              className="text-base font-semibold text-zinc-100"
+            >
+              Descartar alterações não salvas
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+              Existem alterações não salvas neste arquivo. Se continuar, o
+              rascunho atual será perdido.
+            </p>
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                className={btn}
+                onClick={() => setDiscardAction(null)}
+              >
+                Continuar editando
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = discardAction;
+                  setDiscardAction(null);
+                  fn();
+                }}
+                className={`btn-press inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]`}
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+        </dialog>
       )}
     </section>
   );

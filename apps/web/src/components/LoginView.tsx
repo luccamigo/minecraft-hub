@@ -102,7 +102,7 @@ export function LoginView({
             <div>
               <label
                 htmlFor="login-username"
-                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
               >
                 Usuário
               </label>
@@ -129,7 +129,7 @@ export function LoginView({
             <div>
               <label
                 htmlFor="login-password"
-                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                className="mb-1.5 block text-xs font-medium text-zinc-400"
               >
                 Senha
               </label>
@@ -170,7 +170,7 @@ export function LoginView({
           </button>
 
           <p className="mt-4 text-center text-xs text-zinc-500">
-            Sessão segura gerenciada pelo BFF via cookie HttpOnly.
+            Sessão protegida com o Crafty Controller.
           </p>
         </form>
       </div>

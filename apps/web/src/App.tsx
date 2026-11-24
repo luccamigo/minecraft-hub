@@ -702,12 +702,12 @@ export function App() {
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Abrir menu de servidores"
-              className="btn-press inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] lg:hidden"
+              className="btn-press inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <div className="text-xs font-medium uppercase tracking-wider text-zinc-500">
+              <div className="text-xs font-medium text-zinc-400">
                 Servidor ativo
               </div>
               <div className="truncate text-sm font-semibold text-zinc-100">
@@ -785,7 +785,7 @@ export function App() {
                 </h2>
                 <p className="mx-auto mt-1.5 max-w-md text-sm text-zinc-400">
                   A instância conectada não retornou servidores Minecraft. Crie
-                  ou importe um servidor no Crafty de testes e atualize a lista.
+                  ou importe um servidor no Crafty Controller e atualize a lista.
                 </p>
                 <button
                   type="button"

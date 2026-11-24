@@ -53,7 +53,7 @@ export function serializeProperties(
 type TriState = "" | "true" | "false";
 
 const inputCls =
-  "h-11 w-full rounded-xl border border-white/10 bg-[#050709] px-3.5 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none sm:text-sm";
+  "h-11 w-full rounded-xl border border-white/10 bg-[#050709] px-3.5 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 sm:text-sm";
 const labelCls = "block text-xs font-medium text-zinc-400";
 
 function FeedbackBox({ feedback }: { feedback: Feedback }) {

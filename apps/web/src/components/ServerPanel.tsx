@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
+  Archive,
   CheckCircle2,
   Cpu,
   FolderOpen,
@@ -18,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import type {
+  BackupOperationState,
   ConsoleWsStatus,
   HistoryPoint,
   ServerAction,
@@ -27,10 +29,11 @@ import type {
 import { ConfirmActionModal } from "./ConfirmActionModal";
 import { ConsoleView } from "./ConsoleView";
 import { FilesView } from "./FilesView";
+import { BackupsView } from "./BackupsView";
 import { SettingsView } from "./SettingsView";
 import { HistoryChart } from "./HistoryChart";
 
-export type ServerTab = "dashboard" | "console" | "files" | "settings";
+export type ServerTab = "dashboard" | "console" | "files" | "backups" | "settings";
 
 interface ServerPanelProps {
   selectedSummary: ServerSummary | null;
@@ -140,6 +143,8 @@ export function ServerPanel({
   onUnauthorized,
 }: ServerPanelProps) {
   const [activeTab, setActiveTab] = useState<ServerTab>("dashboard");
+  const [backupOps, setBackupOps] = useState<Record<string, BackupOperationState>>({});
+  const tabRefs = useRef<Partial<Record<ServerTab, HTMLButtonElement | null>>>({});
   const [pendingAction, setPendingAction] = useState<
     Exclude<ServerAction, "start_server"> | null
   >(null);
@@ -192,7 +197,7 @@ export function ServerPanel({
               </span>
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-              <span className="font-mono text-zinc-500">ID: {serverId}</span>
+              <span className="font-mono text-zinc-400">ID: {serverId}</span>
               {(detail?.type ?? selectedSummary.type) && (
                 <span>Tipo: {detail?.type ?? selectedSummary.type}</span>
               )}
@@ -210,7 +215,7 @@ export function ServerPanel({
               type="button"
               onClick={() => void onExecuteAction("start_server")}
               disabled={actionBusy !== null || isRunning}
-              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "start_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -224,7 +229,7 @@ export function ServerPanel({
               type="button"
               onClick={() => setPendingAction("restart_server")}
               disabled={actionBusy !== null || !isRunning}
-              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 text-sm font-medium text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 hover:bg-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "restart_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -238,7 +243,7 @@ export function ServerPanel({
               type="button"
               onClick={() => setPendingAction("stop_server")}
               disabled={actionBusy !== null || !isRunning}
-              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actionBusy === "stop_server" ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -253,7 +258,7 @@ export function ServerPanel({
               onClick={onRefresh}
               disabled={loading}
               aria-label="Atualizar métricas do servidor"
-              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+              className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-medium text-zinc-200 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
@@ -268,76 +273,98 @@ export function ServerPanel({
           role="tablist"
           aria-label="Visões do servidor"
           className="mt-5 flex gap-2 overflow-x-auto border-t border-white/[0.06] pt-4"
+          onKeyDown={(e) => {
+            const order: ServerTab[] = [
+              "dashboard",
+              "console",
+              "files",
+              "backups",
+              "settings",
+            ];
+            const idx = order.indexOf(activeTab);
+            let nextIdx = -1;
+            if (e.key === "ArrowRight") nextIdx = (idx + 1) % order.length;
+            else if (e.key === "ArrowLeft")
+              nextIdx = (idx - 1 + order.length) % order.length;
+            else if (e.key === "Home") nextIdx = 0;
+            else if (e.key === "End") nextIdx = order.length - 1;
+            if (nextIdx >= 0) {
+              e.preventDefault();
+              const nextTab = order[nextIdx];
+              setActiveTab(nextTab);
+              tabRefs.current[nextTab]?.focus();
+            }
+          }}
         >
-          <button
-            type="button"
-            role="tab"
-            id="tab-dashboard"
-            aria-selected={activeTab === "dashboard"}
-            onClick={() => setActiveTab("dashboard")}
-            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
-              activeTab === "dashboard"
-                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-            }`}
-          >
-            <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
-            <span>Dashboard</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            id="tab-console"
-            aria-selected={activeTab === "console"}
-            onClick={() => setActiveTab("console")}
-            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
-              activeTab === "console"
-                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-            }`}
-          >
-            <Terminal className="h-4 w-4" aria-hidden="true" />
-            <span>Console ao vivo</span>
-            {wsStatus === "connected" && (
-              <span
-                className="h-2 w-2 rounded-full bg-emerald-400"
-                aria-label="WebSocket conectado"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            id="tab-files"
-            aria-selected={activeTab === "files"}
-            onClick={() => setActiveTab("files")}
-            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
-              activeTab === "files"
-                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-            }`}
-          >
-            <FolderOpen className="h-4 w-4" aria-hidden="true" />
-            <span>Arquivos</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            id="tab-settings"
-            aria-selected={activeTab === "settings"}
-            onClick={() => setActiveTab("settings")}
-            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
-              activeTab === "settings"
-                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-            }`}
-          >
-            <Settings className="h-4 w-4" aria-hidden="true" />
-            <span>Configurações</span>
-          </button>
+          {(
+            [
+              {
+                id: "dashboard",
+                label: "Dashboard",
+                icon: <LayoutDashboard className="h-4 w-4" aria-hidden="true" />,
+              },
+              {
+                id: "console",
+                label: "Console ao vivo",
+                icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
+              },
+              {
+                id: "files",
+                label: "Arquivos",
+                icon: <FolderOpen className="h-4 w-4" aria-hidden="true" />,
+              },
+              {
+                id: "backups",
+                label: "Backups",
+                icon: <Archive className="h-4 w-4" aria-hidden="true" />,
+              },
+              {
+                id: "settings",
+                label: "Configurações",
+                icon: <Settings className="h-4 w-4" aria-hidden="true" />,
+              },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            const showWsDot = tab.id === "console" && wsStatus === "connected";
+            const showBackupDot =
+              tab.id === "backups" && !active && Boolean(backupOps[serverId]);
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`tab-${tab.id}`}
+                aria-selected={active}
+                aria-controls={`panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                className={`btn-press inline-flex min-h-11 sm:min-h-10 sm:h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+                  active
+                    ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                    : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {showWsDot && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-emerald-400"
+                    aria-label="WebSocket conectado"
+                  />
+                )}
+                {showBackupDot && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-sky-400"
+                    aria-label="Operação de backup em andamento"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {feedback && (
@@ -369,6 +396,12 @@ export function ServerPanel({
         )}
       </section>
 
+      <div
+        role="tabpanel"
+        id={`panel-${activeTab}`}
+        aria-labelledby={`tab-${activeTab}`}
+        className="space-y-6"
+      >
       {activeTab === "dashboard" ? (
         <>
           {!loading && detail && !isRunning && (
@@ -399,7 +432,7 @@ export function ServerPanel({
               className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
             >
               <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
                   <span>CPU</span>
                   <Cpu className="h-4 w-4 text-zinc-500" aria-hidden="true" />
                 </div>
@@ -410,21 +443,21 @@ export function ServerPanel({
                 </div>
                 <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
                   <div
-                    className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
-                    style={{ width: `${clampPercent(metrics?.cpu ?? null)}%` }}
+                    className="h-full w-full origin-left rounded-full bg-emerald-400 transition-transform duration-200"
+                    style={{ transform: `scaleX(${clampPercent(metrics?.cpu ?? null) / 100})` }}
                   />
                 </div>
               </article>
 
               <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
                   <span>Memória RAM</span>
                   <HardDrive className="h-4 w-4 text-zinc-500" aria-hidden="true" />
                 </div>
                 <div className="tabular-nums mt-3 text-2xl font-semibold text-zinc-100">
                   {formatMemoryValue(metrics)}
                 </div>
-                <div className="mt-1 text-xs text-zinc-500 tabular-nums">
+                <div className="mt-1 text-xs text-zinc-400 tabular-nums">
                   {metrics?.memoryPercent !== null &&
                   metrics?.memoryPercent !== undefined
                     ? `${metrics.memoryPercent.toFixed(1)}% em uso`
@@ -432,16 +465,22 @@ export function ServerPanel({
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
                   <div
-                    className="h-full rounded-full bg-sky-400 transition-[width] duration-200"
+                    className={`h-full w-full origin-left rounded-full transition-transform duration-200 ${
+                      (metrics?.memoryPercent ?? 0) >= 92
+                        ? "bg-rose-400"
+                        : (metrics?.memoryPercent ?? 0) >= 80
+                          ? "bg-amber-400"
+                          : "bg-sky-400"
+                    }`}
                     style={{
-                      width: `${clampPercent(metrics?.memoryPercent ?? null)}%`,
+                      transform: `scaleX(${clampPercent(metrics?.memoryPercent ?? null) / 100})`,
                     }}
                   />
                 </div>
               </article>
 
               <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
                   <span>Jogadores</span>
                   <Users className="h-4 w-4 text-zinc-500" aria-hidden="true" />
                 </div>
@@ -456,7 +495,7 @@ export function ServerPanel({
                       }`
                     : "—"}
                 </div>
-                <div className="mt-2 truncate text-xs text-zinc-500">
+                <div className="mt-2 truncate text-xs text-zinc-400">
                   {metrics?.players && metrics.players.length > 0
                     ? metrics.players.join(", ")
                     : "Nenhum jogador listado"}
@@ -464,7 +503,7 @@ export function ServerPanel({
               </article>
 
               <article className="rounded-2xl border border-white/[0.07] bg-[#10131a] p-5">
-                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-400">
+                <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
                   <span>Ambiente</span>
                   <Globe className="h-4 w-4 text-zinc-500" aria-hidden="true" />
                 </div>
@@ -505,6 +544,24 @@ export function ServerPanel({
           serverName={serverName}
           onUnauthorized={onUnauthorized}
         />
+      ) : activeTab === "backups" ? (
+        <BackupsView
+          key={serverId}
+          serverId={serverId}
+          serverName={serverName}
+          isRunning={isRunning}
+          activeOperation={backupOps[serverId] ?? null}
+          onOperationChange={(op) =>
+            setBackupOps((prev) => {
+              const next = { ...prev };
+              if (op) next[serverId] = op;
+              else delete next[serverId];
+              return next;
+            })
+          }
+          onServerRefresh={onRefresh}
+          onUnauthorized={onUnauthorized}
+        />
       ) : activeTab === "settings" ? (
         <SettingsView
           key={serverId}
@@ -529,6 +586,8 @@ export function ServerPanel({
           onSendCommand={onSendCommand}
         />
       )}
+
+      </div>
 
       <ConfirmActionModal
         open={pendingAction !== null}

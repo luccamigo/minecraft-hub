@@ -139,7 +139,7 @@ export function ConsoleView({
             <button
               type="button"
               onClick={scrollToBottom}
-              className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+              className="btn-press inline-flex min-h-11 sm:min-h-9 sm:h-9 items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
             >
               <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Ir ao final</span>
@@ -149,7 +149,7 @@ export function ConsoleView({
             type="button"
             onClick={onReloadLogs}
             disabled={logsLoading}
-            className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+            className="btn-press inline-flex min-h-11 sm:min-h-9 sm:h-9 items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${logsLoading ? "animate-spin" : ""}`}
@@ -160,7 +160,7 @@ export function ConsoleView({
           <button
             type="button"
             onClick={onClearLogs}
-            className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-300 hover:bg-white/[0.08]"
+            className="btn-press inline-flex min-h-11 sm:min-h-9 sm:h-9 items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-300 hover:bg-white/[0.08]"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Limpar</span>
@@ -254,12 +254,12 @@ export function ConsoleView({
             }
             autoComplete="off"
             spellCheck={false}
-            className="h-11 flex-1 rounded-xl border border-white/10 bg-[#050709] px-3.5 font-mono text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="h-11 flex-1 rounded-xl border border-white/10 bg-[#050709] px-3.5 font-mono text-base sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
           />
           <button
             type="submit"
             disabled={!isRunning || commandBusy || command.trim().length === 0}
-            className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
+            className="btn-press inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {commandBusy ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

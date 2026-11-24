@@ -1,6 +1,12 @@
 @import "tailwindcss";
 
 :root {
+  --bg-canvas: #090b0f;
+  --bg-surface: #10131a;
+  --bg-elevated: #141822;
+  --bg-console: #050709;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.12);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -28,12 +34,32 @@ body,
   transform: scale(0.97);
 }
 
+dialog.hub-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: visible;
+}
+
+dialog.hub-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(2px);
+}
+
 .modal-enter {
   animation: modal-in 180ms var(--ease-out) both;
 }
 
 .drawer-enter {
   animation: drawer-in 220ms var(--ease-drawer) both;
+}
+
+.progress-indeterminate {
+  animation: progress-slide 1.5s var(--ease-out) infinite;
 }
 
 @keyframes modal-in {
@@ -58,10 +84,23 @@ body,
   }
 }
 
+@keyframes progress-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(50%) scaleX(0.5);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.35);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .btn-press,
   .modal-enter,
-  .drawer-enter {
+  .drawer-enter,
+  .progress-indeterminate {
     animation: none;
     transition: opacity 150ms ease, background-color 150ms ease;
   }
