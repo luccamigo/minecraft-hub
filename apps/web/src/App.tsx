@@ -38,6 +38,8 @@ const ACTION_LABELS: Record<ServerAction, string> = {
 
 const MAX_LOG_LINES = 1000;
 
+const WS_MAX_RECONNECT_ATTEMPTS = 5;
+
 export function App() {
   const [sessionState, setSessionState] = useState<
     "checking" | "authenticated" | "unauthenticated"
@@ -508,7 +510,22 @@ export function App() {
           setWsStatus("disconnected");
           return;
         }
+        if (ev.code === 1008) {
+          // Violação de política (sem sessão ou origem inválida): reconectar não adianta.
+          setWsStatus("error");
+          setWsError(
+            "O servidor recusou a conexão ao vivo (sessão ausente ou origem inválida). Recarregue a página ou entre novamente.",
+          );
+          return;
+        }
         attempt += 1;
+        if (attempt > WS_MAX_RECONNECT_ATTEMPTS) {
+          setWsStatus("error");
+          setWsError(
+            "Não foi possível reconectar ao console ao vivo após várias tentativas. Use “Recarregar logs” ou atualize a página.",
+          );
+          return;
+        }
         setWsStatus("reconnecting");
         const delay = Math.min(10000, 1500 * attempt);
         wsReconnectTimerRef.current = window.setTimeout(() => {
@@ -807,6 +824,7 @@ export function App() {
                 onReloadLogs={() => void reloadLogs()}
                 onClearLogs={() => setLogs([])}
                 onSendCommand={handleSendCommand}
+                onUnauthorized={handleUnauthorized}
               />
             )}
           </div>
