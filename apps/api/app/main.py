@@ -24,6 +24,8 @@ from app.crafty_client import (
     sanitize_log_line,
     validate_backup_filename,
     validate_entry_name,
+    validate_import_jarfile,
+    validate_import_zip_name,
 )
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
 
@@ -35,6 +37,9 @@ _JAR_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.jar")
 MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_IMPORT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
+_SERVER_NAME_FORBIDDEN = frozenset({'/', '\\', '#'})
+_SAFE_TOKEN_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 
 WsConnector = Callable[[str, dict[str, str], ssl.SSLContext | None], Any]
 
@@ -92,6 +97,93 @@ def _no_control_chars(value: str) -> str:
     if any(ord(ch) < 32 or ord(ch) == 0x7F or ch in ("\u2028", "\u2029") for ch in value):
         raise ValueError("Texto contém caracteres de controle não permitidos.")
     return value
+
+
+def _validate_server_name(value: str) -> str:
+    value = _no_control_chars(value).strip()
+    if len(value) < 2 or any(ch in _SERVER_NAME_FORBIDDEN for ch in value):
+        raise ValueError("Nome do servidor deve ter ao menos 2 caracteres e não pode conter '/', '\\' ou '#'.")
+    return value
+
+
+class ServerCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=64)
+    server_type: Literal["minecraft_java", "minecraft_bedrock"] = "minecraft_java"
+    category: str = Field(default="mc_java_servers", min_length=1, max_length=64)
+    jar_type: str | None = Field(default=None, min_length=1, max_length=64)
+    version: str | None = Field(default=None, min_length=1, max_length=64)
+    mem_min_gb: float = Field(default=1.0, gt=0, le=64)
+    mem_max_gb: float = Field(default=2.0, gt=0, le=64)
+    port: int = Field(default=25565, ge=1, le=65535)
+    agree_to_eula: bool = False
+    stop_command: str = Field(default="", max_length=64)
+    auto_start: bool = False
+    auto_start_delay: int = Field(default=10, ge=0, le=3600)
+    crash_detection: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def _name_ok(cls, value: str) -> str:
+        return _validate_server_name(value)
+
+    @field_validator("category", "jar_type", "version")
+    @classmethod
+    def _token_ok(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = _no_control_chars(value).strip()
+        if ".." in value or not _SAFE_TOKEN_RE.fullmatch(value):
+            raise ValueError("Valor contém caracteres não permitidos.")
+        return value
+
+    @field_validator("stop_command")
+    @classmethod
+    def _stop_ok(cls, value: str) -> str:
+        return _no_control_chars(value).strip()
+
+
+class ServerImportInspectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    archive_name: str = Field(min_length=1, max_length=128)
+    internal_path: str = Field(default="", max_length=512)
+
+
+class ServerImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=64)
+    archive_name: str = Field(min_length=1, max_length=128)
+    archive_internal_path: str = Field(default="", max_length=512)
+    jarfile: str = Field(min_length=1, max_length=255)
+    mem_min_gb: float = Field(default=1.0, gt=0, le=64)
+    mem_max_gb: float = Field(default=2.0, gt=0, le=64)
+    port: int = Field(default=25565, ge=1, le=65535)
+    agree_to_eula: bool = False
+    stop_command: str = Field(default="", max_length=64)
+    auto_start: bool = False
+    auto_start_delay: int = Field(default=10, ge=0, le=3600)
+    crash_detection: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def _name_ok(cls, value: str) -> str:
+        return _validate_server_name(value)
+
+    @field_validator("stop_command")
+    @classmethod
+    def _stop_ok(cls, value: str) -> str:
+        return _no_control_chars(value).strip()
+
+
+class ServerDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    confirm_server_name: str = Field(min_length=1, max_length=128)
+    remove_files: bool = False
 
 
 class BackupCreateRequest(BaseModel):
@@ -246,6 +338,31 @@ _BACKUP_OWN_CODES = frozenset(
         "INVALID_CRAFTY_RESPONSE",
     }
 )
+
+
+def _raise_server_lifecycle_error(exc: CraftyError, default_msg: str) -> None:
+    status, code = exc.status_code, exc.code
+    if status == 401:
+        msg = "Sessão inválida ou expirada."
+    elif status == 403:
+        msg = exc.detail if code == "PATH_TRAVERSAL" else "Sem permissão para gerenciar o ciclo de vida de servidores."
+    elif status == 404:
+        msg = "Servidor ou arquivo de importação não encontrado."
+    elif status == 409 and code == "Server Running!":
+        msg = "Pare o servidor antes de clonar."
+    elif status == 409 and code == "SERVER_LIMIT_REACHED":
+        msg = "Limite de servidores atingido para sua conta."
+    elif status == 409:
+        msg = "Conflito ao executar operação no servidor."
+    elif status == 400 and code in ("INVALID_NAME", "INVALID_PATH"):
+        msg = exc.detail
+    elif status == 503 and code == "CRAFTY_UNREACHABLE":
+        msg = "Não foi possível conectar ao Crafty."
+    elif status >= 500:
+        status, msg = 502, default_msg
+    else:
+        msg = default_msg
+    raise HTTPException(status_code=status, detail=msg) from exc
 
 
 def _raise_backup_error(exc: CraftyError, default_msg: str) -> None:
@@ -412,6 +529,217 @@ def create_app(
         except CraftyError as exc:
             raise HTTPException(status_code=exc.status_code, detail="Não foi possível listar servidores.") from exc
         return {"status": "ok", "servers": servers}
+
+    @app.get("/api/servers/catalog")
+    async def get_server_catalog(session: SessionRecord = Depends(require_session)) -> dict:
+        try:
+            categories = await crafty.get_jar_catalog(session.crafty_token)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível carregar o catálogo de tipos e versões do Crafty.")
+        return {"categories": categories}
+
+    @app.post("/api/servers", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def create_server(
+        payload: ServerCreateRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        if payload.server_type == "minecraft_java":
+            if not payload.jar_type or not payload.version:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Para minecraft_java informe jar_type e version.",
+                )
+            if payload.mem_max_gb < payload.mem_min_gb:
+                raise HTTPException(
+                    status_code=422,
+                    detail="mem_max_gb deve ser maior ou igual a mem_min_gb.",
+                )
+            crafty_payload: dict[str, Any] = {
+                "name": payload.name,
+                "monitoring_type": "minecraft_java",
+                "minecraft_java_monitoring_data": {"host": "127.0.0.1", "port": payload.port},
+                "create_type": "minecraft_java",
+                "minecraft_java_create_data": {
+                    "create_type": "download_jar",
+                    "download_jar_create_data": {
+                        "category": payload.category,
+                        "type": payload.jar_type,
+                        "version": payload.version,
+                        "mem_min": payload.mem_min_gb,
+                        "mem_max": payload.mem_max_gb,
+                        "server_properties_port": payload.port,
+                        "agree_to_eula": payload.agree_to_eula,
+                    },
+                },
+                "stop_command": payload.stop_command,
+                "autostart": payload.auto_start,
+                "autostart_delay": payload.auto_start_delay,
+                "crashdetection": payload.crash_detection,
+            }
+        else:
+            if not payload.agree_to_eula:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para criar servidor minecraft_bedrock é obrigatório aceitar a EULA (agree_to_eula=true).",
+                )
+            crafty_payload = {
+                "name": payload.name,
+                "monitoring_type": "minecraft_bedrock",
+                "minecraft_bedrock_monitoring_data": {"host": "127.0.0.1", "port": payload.port},
+                "create_type": "minecraft_bedrock",
+                "minecraft_bedrock_create_data": {
+                    "create_type": "download_exe",
+                    "download_exe_create_data": {"agree_to_eula": True},
+                },
+                "stop_command": payload.stop_command,
+                "autostart": payload.auto_start,
+                "autostart_delay": payload.auto_start_delay,
+                "crashdetection": payload.crash_detection,
+            }
+        try:
+            new_server_id = await crafty.create_server(session.crafty_token, crafty_payload)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível criar o servidor no Crafty.")
+        return {
+            "status": "ok",
+            "server_id": new_server_id,
+            "name": payload.name,
+            "server_type": payload.server_type,
+        }
+
+    @app.post("/api/servers/import/upload", dependencies=[Depends(verify_csrf)])
+    async def upload_server_import_zip(
+        request: Request,
+        filename: str = Query(..., min_length=1, max_length=128),
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        try:
+            clean_name = validate_import_zip_name(filename)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Nome de arquivo .zip inválido.")
+
+        content_length_hdr = request.headers.get("content-length")
+        if content_length_hdr and content_length_hdr.isdigit() and int(content_length_hdr) > MAX_IMPORT_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo .zip excede o limite máximo permitido para importação (100 MB).")
+
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_IMPORT_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Arquivo .zip excede o limite máximo permitido para importação (100 MB).")
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            raise HTTPException(status_code=400, detail="Arquivo .zip vazio.")
+
+        try:
+            await crafty.upload_import_archive(session.crafty_token, clean_name, data)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível enviar o arquivo .zip para importação.")
+        return {"status": "ok", "archive_name": clean_name, "size": len(data)}
+
+    @app.post("/api/servers/import/inspect", dependencies=[Depends(verify_csrf)])
+    async def inspect_server_import_zip(
+        payload: ServerImportInspectRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        try:
+            archive_name = validate_import_zip_name(payload.archive_name)
+            rel_internal = normalize_relative_path(payload.internal_path, allow_empty=True)
+            entries = await crafty.inspect_import_archive(session.crafty_token, archive_name, rel_internal)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível inspecionar o arquivo .zip de importação.")
+        return {"archive_name": archive_name, "internal_path": rel_internal, "entries": entries}
+
+    @app.post("/api/servers/import", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def import_server(
+        payload: ServerImportRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        if payload.mem_max_gb < payload.mem_min_gb:
+            raise HTTPException(
+                status_code=422,
+                detail="mem_max_gb deve ser maior ou igual a mem_min_gb.",
+            )
+        try:
+            archive_name = validate_import_zip_name(payload.archive_name)
+            internal_path = normalize_relative_path(payload.archive_internal_path, allow_empty=True)
+            jarfile = validate_import_jarfile(payload.jarfile)
+            crafty_payload = {
+                "name": payload.name,
+                "monitoring_type": "minecraft_java",
+                "minecraft_java_monitoring_data": {"host": "127.0.0.1", "port": payload.port},
+                "create_type": "minecraft_java",
+                "minecraft_java_create_data": {
+                    "create_type": "import_server",
+                    "import_server_create_data": {
+                        "archive_name": archive_name,
+                        "archive_internal_path": internal_path,
+                        "jarfile": jarfile,
+                        "mem_min": payload.mem_min_gb,
+                        "mem_max": payload.mem_max_gb,
+                        "server_properties_port": payload.port,
+                        "agree_to_eula": payload.agree_to_eula,
+                    },
+                },
+                "stop_command": payload.stop_command,
+                "autostart": payload.auto_start,
+                "autostart_delay": payload.auto_start_delay,
+                "crashdetection": payload.crash_detection,
+            }
+            new_server_id = await crafty.create_server(session.crafty_token, crafty_payload)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível importar o servidor no Crafty.")
+        return {
+            "status": "ok",
+            "server_id": new_server_id,
+            "name": payload.name,
+            "archive_name": archive_name,
+        }
+
+    @app.post("/api/servers/{server_id}/clone", status_code=201, dependencies=[Depends(verify_csrf)])
+    async def clone_server(
+        server_id: str,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        try:
+            new_server_id = await crafty.clone_server(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível clonar o servidor.")
+        return {"status": "ok", "source_server_id": sid, "new_server_id": new_server_id}
+
+    @app.delete("/api/servers/{server_id}", dependencies=[Depends(verify_csrf)])
+    async def delete_server(
+        server_id: str,
+        payload: ServerDeleteRequest,
+        session: SessionRecord = Depends(require_session),
+    ) -> dict:
+        sid = validate_server_id(server_id)
+        if not payload.confirm:
+            raise HTTPException(
+                status_code=400,
+                detail="Confirmação explícita obrigatória para remover o servidor (confirm=true).",
+            )
+        try:
+            details = await crafty.get_server(session.crafty_token, sid)
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível localizar o servidor para remoção.")
+        real_name = str((details.get("server") or {}).get("server_name") or "")
+        if not real_name or payload.confirm_server_name != real_name:
+            raise HTTPException(
+                status_code=400,
+                detail="Confirmação de nome inválida: informe exatamente o nome atual do servidor.",
+            )
+        try:
+            await crafty.delete_server(session.crafty_token, sid, remove_files=payload.remove_files)
+            remaining = await crafty.list_servers(session.crafty_token)
+            if any(str(s.get("server_id") or s.get("id") or "").lower() == sid for s in remaining):
+                raise CraftyError(502, "SERVER_NOT_DELETED", "O Crafty respondeu sem remover o servidor.")
+        except CraftyError as exc:
+            _raise_server_lifecycle_error(exc, "Não foi possível remover o servidor no Crafty.")
+        return {"status": "ok", "server_id": sid, "removed_files": payload.remove_files}
 
     @app.get("/api/servers/{server_id}")
     async def get_server(server_id: str, session: SessionRecord = Depends(require_session)) -> dict:

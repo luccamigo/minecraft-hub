@@ -85,6 +85,61 @@ _BACKUP_FILE_PATTERNS = {
 }
 
 
+_ARCHIVE_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.zip", re.IGNORECASE)
+_JAR_SEG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}")
+
+
+def validate_import_zip_name(name: Any) -> str:
+    if not isinstance(name, str) or not name:
+        raise CraftyError(400, "INVALID_NAME", "Nome do arquivo .zip é obrigatório.")
+    if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+        raise CraftyError(400, "INVALID_NAME", "Nome contém caracteres de controle inválidos.")
+    if "/" in name or "\\" in name or ".." in name or name.startswith("~") or _WINDOWS_DRIVE_RE.match(name):
+        raise CraftyError(403, "PATH_TRAVERSAL", "Nome de arquivo contém separadores ou sequência proibida.")
+    if not _ARCHIVE_ZIP_RE.fullmatch(name):
+        raise CraftyError(400, "INVALID_NAME", "Nome do arquivo de importação deve ser um .zip simples.")
+    return name
+
+
+def validate_import_jarfile(raw_path: Any) -> str:
+    if not isinstance(raw_path, str) or not raw_path:
+        raise CraftyError(400, "INVALID_NAME", "Caminho do arquivo .jar é obrigatório.")
+    rel = normalize_relative_path(raw_path, allow_empty=False)
+    if not rel.lower().endswith(".jar"):
+        raise CraftyError(400, "INVALID_NAME", "Arquivo executável de importação deve terminar em .jar.")
+    for seg in rel.split("/"):
+        if ".." in seg or not _JAR_SEG_RE.fullmatch(seg):
+            raise CraftyError(400, "INVALID_NAME", "Caminho do arquivo .jar contém caracteres não permitidos.")
+    return rel
+
+
+def normalize_jar_catalog(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return []
+    categories: list[dict[str, Any]] = []
+    for cat_id, cat_val in sorted(raw.items()):
+        if not isinstance(cat_val, dict) or not cat_val.get("enabled", True):
+            continue
+        raw_types = cat_val.get("types")
+        if not isinstance(raw_types, dict):
+            continue
+        types_list: list[dict[str, Any]] = []
+        for type_id, type_val in sorted(raw_types.items()):
+            if not isinstance(type_val, dict):
+                continue
+            raw_versions = type_val.get("versions")
+            versions = list(raw_versions.keys()) if isinstance(raw_versions, dict) else []
+            types_list.append({"id": str(type_id), "versions": [str(v) for v in versions]})
+        categories.append(
+            {
+                "id": str(cat_id),
+                "name": str(cat_val.get("friendly_name") or cat_id),
+                "types": types_list,
+            }
+        )
+    return categories
+
+
 def validate_backup_filename(name: Any, backup_type: str) -> str:
     if not isinstance(name, str) or not name:
         raise CraftyError(400, "INVALID_NAME", "Nome do arquivo de backup inválido.")
@@ -311,7 +366,7 @@ def error_for_response(status_code: int, body: dict[str, Any]) -> CraftyError:
         mapped_status = 401
     elif status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED", "TRAVERSAL_DETECTED"):
         mapped_status = 403
-    elif err_code == "SERVER_NOT_RUNNING" or status_code == 409:
+    elif err_code in ("SERVER_NOT_RUNNING", "SERVER_LIMIT_REACHED", "Server Running!") or status_code == 409:
         mapped_status = 409
     elif err_code == "FILE EXISTS":
         mapped_status = 409
@@ -654,6 +709,76 @@ class CraftyClient:
                     mapped = status if status >= 400 else 400
                 raise CraftyError(mapped, err_code, err_detail)
         return raw, content_type
+
+    # -------------------------------------------------------- server lifecycle (F2-05)
+    async def get_jar_catalog(self, token: str) -> list[dict[str, Any]]:
+        resp = await self._request("GET", "/api/v2/crafty/JarCache", token=token, timeout=30.0)
+        return normalize_jar_catalog(resp.get("data"))
+
+    async def create_server(self, token: str, payload: dict[str, Any]) -> str:
+        resp = await self._request("POST", "/api/v2/servers", token=token, json=payload, timeout=30.0)
+        data = resp.get("data")
+        new_id = data.get("new_server_id") or data.get("new_server_uuid") if isinstance(data, dict) else None
+        if not isinstance(new_id, str) or not new_id:
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do servidor criado.")
+        return new_id
+
+    async def clone_server(self, token: str, server_id: str) -> str:
+        resp = await self._request(
+            "POST", f"/api/v2/servers/{server_id}/action/clone_server", token=token, timeout=60.0
+        )
+        data = resp.get("data")
+        new_id = data.get("new_server_id") if isinstance(data, dict) else None
+        if not isinstance(new_id, str) or not new_id:
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do servidor clonado.")
+        return new_id
+
+    async def delete_server(self, token: str, server_id: str, *, remove_files: bool = False) -> dict[str, Any]:
+        params = {"files": "true" if remove_files else "false"}
+        return await self._request(
+            "DELETE", f"/api/v2/servers/{server_id}", token=token, params=params, timeout=30.0
+        )
+
+    async def upload_import_archive(self, token: str, filename: str, data: bytes) -> dict[str, Any]:
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "type": "import",
+            "fileName": filename,
+            "fileSize": str(len(data)),
+            "fileId": str(uuid.uuid4()),
+            "totalChunks": "1",
+            "location": "",
+        }
+        return await self._request(
+            "POST",
+            "/api/v2/servers/import/upload",
+            token=token,
+            content=data,
+            headers=headers,
+            timeout=60.0,
+        )
+
+    async def inspect_import_archive(
+        self, token: str, archive_name: str, internal_path: str = ""
+    ) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "POST",
+            "/api/v2/import/archive/select",
+            token=token,
+            json={"file_name": archive_name, "local_path": internal_path},
+            timeout=20.0,
+        )
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            return []
+        entries: list[dict[str, Any]] = []
+        for name, meta in raw.items():
+            if name in ("top", "request_path") or not isinstance(meta, dict):
+                continue
+            item_path = f"{internal_path}/{name}" if internal_path else str(name)
+            entries.append({"name": str(name), "path": item_path, "is_dir": bool(meta.get("dir", False))})
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].casefold()))
+        return entries
 
     # ---------------------------------------------------------------- backups (CP-09)
     async def get_server_root(self, token: str, server_id: str) -> str:
