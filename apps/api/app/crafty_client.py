@@ -1,12 +1,14 @@
 import ast
 import html as html_lib
 import json
-import json as _json
 import re
+import stat
+import zipfile
+from json import loads as _json_loads
 import ssl
 import uuid
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import quote
 import httpx
 
@@ -83,6 +85,105 @@ _BACKUP_FILE_PATTERNS = {
     "zip_vault": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.zip"),
     "snapshot": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}\.manifest"),
 }
+
+
+_ARCHIVE_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.zip", re.IGNORECASE)
+_JAR_SEG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}")
+
+
+MAX_IMPORT_ZIP_ENTRIES = 10_000
+MAX_IMPORT_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GiB
+MAX_IMPORT_COMPRESSION_RATIO = 100.0
+MIN_RATIO_CHECK_BYTES = 10 * 1024 * 1024  # 10 MiB
+
+
+def validate_import_zip_file(fileobj: Any, compressed_size: int) -> None:
+    """Valida assinatura ZIP, bloqueia Zip Slip, symlinks POSIX e zip-bomb antes de enviar ao Crafty."""
+    try:
+        fileobj.seek(0)
+        with zipfile.ZipFile(fileobj, mode="r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_IMPORT_ZIP_ENTRIES:
+                raise CraftyError(400, "ZIP_BOMB", "O arquivo .zip excede o número máximo permitido de entradas.")
+            total_uncompressed = 0
+            for info in infos:
+                name = info.filename
+                if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+                    raise CraftyError(400, "INVALID_ZIP", "O arquivo .zip contém entrada com caracteres de controle inválidos.")
+                if "\\" in name or name.startswith("/") or name.startswith("~") or _WINDOWS_DRIVE_RE.match(name):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "O arquivo .zip contém caminho absoluto ou separador proibido (Zip Slip).")
+                segments = [seg for seg in name.split("/") if seg]
+                if any(seg == ".." for seg in segments):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "O arquivo .zip contém tentativa de path traversal (Zip Slip).")
+                mode = (info.external_attr >> 16) & 0o170000
+                if stat.S_ISLNK(mode):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "Links simbólicos dentro do arquivo .zip não são permitidos.")
+                total_uncompressed += max(0, int(info.file_size))
+                if total_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                    raise CraftyError(413, "ZIP_BOMB", "Conteúdo descomprimido do .zip excede o limite máximo permitido (1 GB).")
+            if (
+                total_uncompressed > MIN_RATIO_CHECK_BYTES
+                and compressed_size > 0
+                and (total_uncompressed / compressed_size) > MAX_IMPORT_COMPRESSION_RATIO
+            ):
+                raise CraftyError(413, "ZIP_BOMB", "Taxa de compressão suspeita no arquivo .zip (possível zip-bomb).")
+    except CraftyError:
+        raise
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise CraftyError(400, "INVALID_ZIP", "O arquivo enviado não é um .zip válido ou está corrompido.") from exc
+    finally:
+        fileobj.seek(0)
+
+
+def validate_import_zip_name(name: Any) -> str:
+    if not isinstance(name, str) or not name:
+        raise CraftyError(400, "INVALID_NAME", "Nome do arquivo .zip é obrigatório.")
+    if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+        raise CraftyError(400, "INVALID_NAME", "Nome contém caracteres de controle inválidos.")
+    if "/" in name or "\\" in name or ".." in name or name.startswith("~") or _WINDOWS_DRIVE_RE.match(name):
+        raise CraftyError(403, "PATH_TRAVERSAL", "Nome de arquivo contém separadores ou sequência proibida.")
+    if not _ARCHIVE_ZIP_RE.fullmatch(name):
+        raise CraftyError(400, "INVALID_NAME", "Nome do arquivo de importação deve ser um .zip simples.")
+    return name
+
+
+def validate_import_jarfile(raw_path: Any) -> str:
+    if not isinstance(raw_path, str) or not raw_path:
+        raise CraftyError(400, "INVALID_NAME", "Caminho do arquivo .jar é obrigatório.")
+    rel = normalize_relative_path(raw_path, allow_empty=False)
+    if not rel.lower().endswith(".jar"):
+        raise CraftyError(400, "INVALID_NAME", "Arquivo executável de importação deve terminar em .jar.")
+    for seg in rel.split("/"):
+        if ".." in seg or not _JAR_SEG_RE.fullmatch(seg):
+            raise CraftyError(400, "INVALID_NAME", "Caminho do arquivo .jar contém caracteres não permitidos.")
+    return rel
+
+
+def normalize_jar_catalog(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return []
+    categories: list[dict[str, Any]] = []
+    for cat_id, cat_val in sorted(raw.items()):
+        if not isinstance(cat_val, dict) or not cat_val.get("enabled", True):
+            continue
+        raw_types = cat_val.get("types")
+        if not isinstance(raw_types, dict):
+            continue
+        types_list: list[dict[str, Any]] = []
+        for type_id, type_val in sorted(raw_types.items()):
+            if not isinstance(type_val, dict):
+                continue
+            raw_versions = type_val.get("versions")
+            versions = list(raw_versions.keys()) if isinstance(raw_versions, dict) else []
+            types_list.append({"id": str(type_id), "versions": [str(v) for v in versions]})
+        categories.append(
+            {
+                "id": str(cat_id),
+                "name": str(cat_val.get("friendly_name") or cat_id),
+                "types": types_list,
+            }
+        )
+    return categories
 
 
 def validate_backup_filename(name: Any, backup_type: str) -> str:
@@ -311,7 +412,7 @@ def error_for_response(status_code: int, body: dict[str, Any]) -> CraftyError:
         mapped_status = 401
     elif status_code == 403 or err_code in ("NOT_AUTHORIZED", "TRAVERSAL DETECTED", "TRAVERSAL_DETECTED"):
         mapped_status = 403
-    elif err_code == "SERVER_NOT_RUNNING" or status_code == 409:
+    elif err_code in ("SERVER_NOT_RUNNING", "SERVER_LIMIT_REACHED", "Server Running!") or status_code == 409:
         mapped_status = 409
     elif err_code == "FILE EXISTS":
         mapped_status = 409
@@ -655,6 +756,90 @@ class CraftyClient:
                 raise CraftyError(mapped, err_code, err_detail)
         return raw, content_type
 
+    # -------------------------------------------------------- server lifecycle (F2-05)
+    async def get_jar_catalog(self, token: str) -> list[dict[str, Any]]:
+        resp = await self._request("GET", "/api/v2/crafty/JarCache", token=token, timeout=30.0)
+        return normalize_jar_catalog(resp.get("data"))
+
+    async def create_server(self, token: str, payload: dict[str, Any]) -> str:
+        resp = await self._request("POST", "/api/v2/servers", token=token, json=payload, timeout=30.0)
+        data = resp.get("data")
+        new_id = data.get("new_server_id") or data.get("new_server_uuid") if isinstance(data, dict) else None
+        if not isinstance(new_id, str) or not new_id:
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do servidor criado.")
+        return new_id
+
+    async def clone_server(self, token: str, server_id: str) -> str:
+        resp = await self._request(
+            "POST", f"/api/v2/servers/{server_id}/action/clone_server", token=token, timeout=60.0
+        )
+        data = resp.get("data")
+        new_id = data.get("new_server_id") if isinstance(data, dict) else None
+        if not isinstance(new_id, str) or not new_id:
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "O Crafty não informou o ID do servidor clonado.")
+        return new_id
+
+    async def delete_server(self, token: str, server_id: str, *, remove_files: bool = False) -> dict[str, Any]:
+        params = {"files": "true" if remove_files else "false"}
+        return await self._request(
+            "DELETE", f"/api/v2/servers/{server_id}", token=token, params=params, timeout=30.0
+        )
+
+    async def upload_import_archive(
+        self, token: str, filename: str, data: bytes | AsyncIterator[bytes], size: int | None = None
+    ) -> dict[str, Any]:
+        total_size = len(data) if isinstance(data, (bytes, bytearray)) else (size or 0)
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "type": "import",
+            "fileName": filename,
+            "fileSize": str(total_size),
+            "fileId": str(uuid.uuid4()),
+            "totalChunks": "1",
+            "location": "",
+        }
+        return await self._request(
+            "POST",
+            "/api/v2/servers/import/upload",
+            token=token,
+            content=data,
+            headers=headers,
+            timeout=60.0,
+        )
+
+    async def inspect_import_archive(
+        self, token: str, archive_name: str, internal_path: str = ""
+    ) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "POST",
+            "/api/v2/import/archive/select",
+            token=token,
+            json={"file_name": archive_name, "local_path": internal_path},
+            timeout=20.0,
+        )
+        raw = resp.get("data")
+        if not isinstance(raw, dict):
+            return []
+        entries: list[dict[str, Any]] = []
+        for name, meta in raw.items():
+            if name in ("top", "request_path") or not isinstance(meta, dict):
+                continue
+            sname = str(name)
+            if (
+                not sname
+                or sname in (".", "..")
+                or "/" in sname
+                or "\\" in sname
+                or ".." in sname
+                or _WINDOWS_DRIVE_RE.match(sname)
+                or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in sname)
+            ):
+                continue
+            item_path = f"{internal_path}/{sname}" if internal_path else sname
+            entries.append({"name": sname, "path": item_path, "is_dir": bool(meta.get("dir", False))})
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].casefold()))
+        return entries
+
     # ---------------------------------------------------------------- backups (CP-09)
     async def get_server_root(self, token: str, server_id: str) -> str:
         resp = await self._request("GET", f"/api/v2/servers/{server_id}", token=token)
@@ -757,6 +942,17 @@ class CraftyClient:
             await client.aclose()
             raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
         content_type = resp.headers.get("content-type", "").lower()
+        if 300 <= resp.status_code < 400:
+            location = resp.headers.get("location", "")
+            await resp.aclose()
+            await client.aclose()
+            if "login" in location:
+                raise CraftyError(401, "INVALID_TOKEN", "Sessão do Crafty inválida.")
+            raise CraftyError(403, "NOT_AUTHORIZED", "Sem permissão para baixar o arquivo de backup.")
+        if "text/html" in content_type:
+            await resp.aclose()
+            await client.aclose()
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "Resposta HTML inesperada do Crafty ao baixar o backup.")
         if resp.status_code >= 400 or "application/json" in content_type:
             raw = b""
             try:
@@ -817,7 +1013,7 @@ class CraftyClient:
         path: str,
         token: str | None = None,
         json: dict[str, Any] | None = None,
-        content: bytes | None = None,
+        content: bytes | AsyncIterator[bytes] | None = None,
         params: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         timeout: float = 10.0,
@@ -828,7 +1024,7 @@ class CraftyClient:
                 token, method, path, max_bytes=max_bytes, timeout=timeout, json_body=json
             )
             try:
-                body = _json.loads(raw)
+                body = _json_loads(raw)
             except ValueError:
                 body = {}
             resp = httpx.Response(status_code)
