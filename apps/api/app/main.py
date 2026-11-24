@@ -2,6 +2,7 @@ import asyncio
 import re
 import json
 import ssl
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Literal
@@ -25,6 +26,7 @@ from app.crafty_client import (
     validate_backup_filename,
     validate_entry_name,
     validate_import_jarfile,
+    validate_import_zip_file,
     validate_import_zip_name,
 )
 from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
@@ -354,7 +356,7 @@ def _raise_server_lifecycle_error(exc: CraftyError, default_msg: str) -> None:
         msg = "Limite de servidores atingido para sua conta."
     elif status == 409:
         msg = "Conflito ao executar operação no servidor."
-    elif status == 400 and code in ("INVALID_NAME", "INVALID_PATH"):
+    elif status in (400, 413) and code in ("INVALID_NAME", "INVALID_PATH", "INVALID_ZIP", "ZIP_BOMB"):
         msg = exc.detail
     elif status == 503 and code == "CRAFTY_UNREACHABLE":
         msg = "Não foi possível conectar ao Crafty."
@@ -387,6 +389,8 @@ def _raise_backup_error(exc: CraftyError, default_msg: str) -> None:
 def _clean_excluded(items: list[str]) -> list[str]:
     cleaned: list[str] = []
     for raw in items:
+        if len(raw) > 256:
+            raise CraftyError(400, "INVALID_PATH", "Cada caminho excluído deve ter no máximo 256 caracteres.")
         if "," in raw:
             raise CraftyError(400, "INVALID_PATH", "Caminhos excluídos não podem conter vírgula.")
         rel = normalize_relative_path(raw, allow_empty=False)
@@ -622,22 +626,34 @@ def create_app(
         if content_length_hdr and content_length_hdr.isdigit() and int(content_length_hdr) > MAX_IMPORT_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Arquivo .zip excede o limite máximo permitido para importação (100 MB).")
 
-        chunks: list[bytes] = []
-        received = 0
-        async for chunk in request.stream():
-            received += len(chunk)
-            if received > MAX_IMPORT_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="Arquivo .zip excede o limite máximo permitido para importação (100 MB).")
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        if not data:
-            raise HTTPException(status_code=400, detail="Arquivo .zip vazio.")
+        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as spool:
+            received = 0
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > MAX_IMPORT_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Arquivo .zip excede o limite máximo permitido para importação (100 MB).",
+                    )
+                spool.write(chunk)
+            if received == 0:
+                raise HTTPException(status_code=400, detail="Arquivo .zip vazio.")
 
-        try:
-            await crafty.upload_import_archive(session.crafty_token, clean_name, data)
-        except CraftyError as exc:
-            _raise_server_lifecycle_error(exc, "Não foi possível enviar o arquivo .zip para importação.")
-        return {"status": "ok", "archive_name": clean_name, "size": len(data)}
+            try:
+                validate_import_zip_file(spool, received)
+
+                async def _spool_chunks() -> AsyncIterator[bytes]:
+                    spool.seek(0)
+                    while True:
+                        part = spool.read(64 * 1024)
+                        if not part:
+                            break
+                        yield part
+
+                await crafty.upload_import_archive(session.crafty_token, clean_name, _spool_chunks(), size=received)
+            except CraftyError as exc:
+                _raise_server_lifecycle_error(exc, "Não foi possível enviar o arquivo .zip para importação.")
+        return {"status": "ok", "archive_name": clean_name, "size": received}
 
     @app.post("/api/servers/import/inspect", dependencies=[Depends(verify_csrf)])
     async def inspect_server_import_zip(

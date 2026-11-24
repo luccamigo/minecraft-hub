@@ -350,6 +350,7 @@ def test_create_and_patch_reject_forbidden_and_traversal_fields(env) -> None:
     assert tc.post(B(), json={"backup_name": "Bad", "before": "say oi\nstop"}, headers=CSRF).status_code == 422
     assert tc.post(B(), json={"backup_name": "Bad", "excluded_dirs": ["../etc"]}, headers=CSRF).status_code == 403
     assert tc.post(B(), json={"backup_name": "Bad", "excluded_dirs": ["a,b"]}, headers=CSRF).status_code == 400
+    assert tc.post(B(), json={"backup_name": "Bad", "excluded_dirs": ["a" * 257]}, headers=CSRF).status_code == 400
     assert tc.patch(B(tail=f"/{BK_DEFAULT}"), json={"backup_location": "/tmp"}, headers=CSRF).status_code == 422
     assert tc.patch(B(tail=f"/{BK_DEFAULT}"), json={"backup_type": "snapshot"}, headers=CSRF).status_code == 422
 
@@ -412,7 +413,17 @@ def test_list_files_run_download_restore_and_delete_file(env) -> None:
 
 def test_download_forces_octet_stream_and_handles_upstream_errors(env) -> None:
     tc, fake = env
+    # B-F4-1: resposta text/html ou redirect 302 do Crafty e rejeitada
     fake.download_override = httpx.Response(200, content=b"<script>x</script>", headers={"content-type": "text/html"})
+    assert tc.get(B(tail=f"/{BK_DEFAULT}/download"), params={"file": ZIP_NAME}).status_code == 502
+
+    fake.download_override = httpx.Response(302, headers={"location": "/login"})
+    assert tc.get(B(tail=f"/{BK_DEFAULT}/download"), params={"file": ZIP_NAME}).status_code == 401
+
+    fake.download_override = httpx.Response(302, headers={"location": "/panel/dashboard"})
+    assert tc.get(B(tail=f"/{BK_DEFAULT}/download"), params={"file": ZIP_NAME}).status_code == 403
+
+    fake.download_override = httpx.Response(200, content=b"PK\x03\x04ok", headers={"content-type": "application/zip"})
     r = tc.get(B(tail=f"/{BK_DEFAULT}/download"), params={"file": ZIP_NAME})
     assert r.status_code == 200 and r.headers["content-type"] == "application/octet-stream"
 

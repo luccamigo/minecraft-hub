@@ -8,8 +8,10 @@ Reproduz os contratos reais do Crafty Controller 4.9.0:
 - POST /api/v2/servers/{id}/action/clone_server -> 200 new_server_id | 409 Server Running! | 200 SERVER_LIMIT_REACHED;
 - DELETE /api/v2/servers/{id}?files=true|false -> 200 {"status":"ok"}.
 """
+import io
 import json
 import uuid
+import zipfile
 
 import httpx
 import pytest
@@ -102,7 +104,7 @@ class FakeCraftyLifecycle:
             if not self.can_create:
                 return httpx.Response(400, json={"status": "error", "error": "NOT_AUTHORIZED"})
             assert request.headers.get("type") == "import"
-            self.uploads[request.headers["filename"]] = request.content
+            self.uploads[request.headers["filename"]] = request.read()
             return httpx.Response(200, json={"status": "ok"})
 
         if path == "/api/v2/import/archive/select" and method == "POST":
@@ -120,6 +122,8 @@ class FakeCraftyLifecycle:
                         "request_path": body["local_path"],
                         "world": {"path": "/crafty/import/upload/srv.zip/world", "dir": True},
                         "paper.jar": {"path": "/crafty/import/upload/srv.zip/paper.jar", "dir": False},
+                        "../evil.jar": {"path": "/etc/passwd", "dir": False},
+                        "bad/name": {"path": "/etc/shadow", "dir": False},
                     },
                 },
             )
@@ -268,11 +272,24 @@ def test_create_validation_and_forbidden_fields(env) -> None:
 
 # ---------- importacao controlada por ZIP ----------
 
+def _make_zip(entries: list[tuple[str, bytes, int | None]]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data, mode in entries:
+            zi = zipfile.ZipInfo(name)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            if mode is not None:
+                zi.external_attr = mode << 16
+            zf.writestr(zi, data)
+    return buf.getvalue()
+
+
 def test_import_upload_inspect_create_and_anti_traversal(env) -> None:
     tc, fake = env
-    up = tc.post("/api/servers/import/upload", params={"filename": "srv.zip"}, content=b"PK\x03\x04zip", headers=CSRF)
-    assert up.status_code == 200 and up.json() == {"status": "ok", "archive_name": "srv.zip", "size": 7}
-    assert fake.uploads["srv.zip"] == b"PK\x03\x04zip"
+    valid_zip = _make_zip([("paper.jar", b"jar-bytes", None), ("world/level.dat", b"ok", None)])
+    up = tc.post("/api/servers/import/upload", params={"filename": "srv.zip"}, content=valid_zip, headers=CSRF)
+    assert up.status_code == 200 and up.json() == {"status": "ok", "archive_name": "srv.zip", "size": len(valid_zip)}
+    assert fake.uploads["srv.zip"] == valid_zip
 
     ins = tc.post("/api/servers/import/inspect", json={"archive_name": "srv.zip", "internal_path": ""}, headers=CSRF)
     assert ins.status_code == 200 and "/crafty/" not in ins.text
@@ -420,3 +437,34 @@ def test_lifecycle_auth_csrf_and_403_keeps_session(env) -> None:
     assert anon.post("/api/servers", json={"name": "Anon", "jar_type": "paper", "version": "1.21.4"}, headers=CSRF).status_code == 401
     assert anon.post(f"/api/servers/{SRV}/clone", headers=CSRF).status_code == 401
     assert anon.request("DELETE", f"/api/servers/{SRV}", json={"confirm": True, "confirm_server_name": "x"}, headers=CSRF).status_code == 401
+
+
+def test_import_upload_rejects_bad_zip_slip_symlink_bomb_and_over_limit(env) -> None:
+    tc, fake = env
+    # M-F5-1: nao-ZIP (script disfarçado) -> 400, nao chama Crafty
+    r_fake = tc.post("/api/servers/import/upload", params={"filename": "fake.zip"}, content=b"#!/bin/sh\nid\n", headers=CSRF)
+    assert r_fake.status_code == 400 and "fake.zip" not in fake.uploads
+
+    # M-F5-1: Zip Slip (../../evil.jar) -> 403
+    slip_zip = _make_zip([("../../evil.jar", b"x", None)])
+    r_slip = tc.post("/api/servers/import/upload", params={"filename": "slip.zip"}, content=slip_zip, headers=CSRF)
+    assert r_slip.status_code == 403 and "slip.zip" not in fake.uploads
+
+    # M-F5-1: symlink POSIX dentro do ZIP -> 403
+    sym_zip = _make_zip([("link.jar", b"/etc/passwd", 0o120777)])
+    r_sym = tc.post("/api/servers/import/upload", params={"filename": "sym.zip"}, content=sym_zip, headers=CSRF)
+    assert r_sym.status_code == 403 and "sym.zip" not in fake.uploads
+
+    # M-F5-1: zip-bomb (20 MiB de zeros comprimidos em poucos KB, razao > 100x) -> 413
+    bomb_zip = _make_zip([("bomb.bin", b"\x00" * (20 * 1024 * 1024), None)])
+    r_bomb = tc.post("/api/servers/import/upload", params={"filename": "bomb.zip"}, content=bomb_zip, headers=CSRF)
+    assert r_bomb.status_code == 413 and "bomb.zip" not in fake.uploads
+
+    # Duas-Caras: corte 413 > 100 MB (Content-Length declarado)
+    r_big = tc.post(
+        "/api/servers/import/upload",
+        params={"filename": "big.zip"},
+        content=b"x",
+        headers={**CSRF, "Content-Length": str(100 * 1024 * 1024 + 1)},
+    )
+    assert r_big.status_code == 413 and "big.zip" not in fake.uploads

@@ -1,12 +1,14 @@
 import ast
 import html as html_lib
 import json
-import json as _json
 import re
+import stat
+import zipfile
+from json import loads as _json_loads
 import ssl
 import uuid
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import quote
 import httpx
 
@@ -87,6 +89,50 @@ _BACKUP_FILE_PATTERNS = {
 
 _ARCHIVE_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.zip", re.IGNORECASE)
 _JAR_SEG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}")
+
+
+MAX_IMPORT_ZIP_ENTRIES = 10_000
+MAX_IMPORT_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GiB
+MAX_IMPORT_COMPRESSION_RATIO = 100.0
+MIN_RATIO_CHECK_BYTES = 10 * 1024 * 1024  # 10 MiB
+
+
+def validate_import_zip_file(fileobj: Any, compressed_size: int) -> None:
+    """Valida assinatura ZIP, bloqueia Zip Slip, symlinks POSIX e zip-bomb antes de enviar ao Crafty."""
+    try:
+        fileobj.seek(0)
+        with zipfile.ZipFile(fileobj, mode="r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_IMPORT_ZIP_ENTRIES:
+                raise CraftyError(400, "ZIP_BOMB", "O arquivo .zip excede o número máximo permitido de entradas.")
+            total_uncompressed = 0
+            for info in infos:
+                name = info.filename
+                if any(ord(ch) < 32 or ord(ch) == 0x7F for ch in name):
+                    raise CraftyError(400, "INVALID_ZIP", "O arquivo .zip contém entrada com caracteres de controle inválidos.")
+                if "\\" in name or name.startswith("/") or name.startswith("~") or _WINDOWS_DRIVE_RE.match(name):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "O arquivo .zip contém caminho absoluto ou separador proibido (Zip Slip).")
+                segments = [seg for seg in name.split("/") if seg]
+                if any(seg == ".." for seg in segments):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "O arquivo .zip contém tentativa de path traversal (Zip Slip).")
+                mode = (info.external_attr >> 16) & 0o170000
+                if stat.S_ISLNK(mode):
+                    raise CraftyError(403, "PATH_TRAVERSAL", "Links simbólicos dentro do arquivo .zip não são permitidos.")
+                total_uncompressed += max(0, int(info.file_size))
+                if total_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                    raise CraftyError(413, "ZIP_BOMB", "Conteúdo descomprimido do .zip excede o limite máximo permitido (1 GB).")
+            if (
+                total_uncompressed > MIN_RATIO_CHECK_BYTES
+                and compressed_size > 0
+                and (total_uncompressed / compressed_size) > MAX_IMPORT_COMPRESSION_RATIO
+            ):
+                raise CraftyError(413, "ZIP_BOMB", "Taxa de compressão suspeita no arquivo .zip (possível zip-bomb).")
+    except CraftyError:
+        raise
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise CraftyError(400, "INVALID_ZIP", "O arquivo enviado não é um .zip válido ou está corrompido.") from exc
+    finally:
+        fileobj.seek(0)
 
 
 def validate_import_zip_name(name: Any) -> str:
@@ -739,12 +785,15 @@ class CraftyClient:
             "DELETE", f"/api/v2/servers/{server_id}", token=token, params=params, timeout=30.0
         )
 
-    async def upload_import_archive(self, token: str, filename: str, data: bytes) -> dict[str, Any]:
+    async def upload_import_archive(
+        self, token: str, filename: str, data: bytes | AsyncIterator[bytes], size: int | None = None
+    ) -> dict[str, Any]:
+        total_size = len(data) if isinstance(data, (bytes, bytearray)) else (size or 0)
         headers = {
             "Content-Type": "application/octet-stream",
             "type": "import",
             "fileName": filename,
-            "fileSize": str(len(data)),
+            "fileSize": str(total_size),
             "fileId": str(uuid.uuid4()),
             "totalChunks": "1",
             "location": "",
@@ -775,8 +824,19 @@ class CraftyClient:
         for name, meta in raw.items():
             if name in ("top", "request_path") or not isinstance(meta, dict):
                 continue
-            item_path = f"{internal_path}/{name}" if internal_path else str(name)
-            entries.append({"name": str(name), "path": item_path, "is_dir": bool(meta.get("dir", False))})
+            sname = str(name)
+            if (
+                not sname
+                or sname in (".", "..")
+                or "/" in sname
+                or "\\" in sname
+                or ".." in sname
+                or _WINDOWS_DRIVE_RE.match(sname)
+                or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in sname)
+            ):
+                continue
+            item_path = f"{internal_path}/{sname}" if internal_path else sname
+            entries.append({"name": sname, "path": item_path, "is_dir": bool(meta.get("dir", False))})
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].casefold()))
         return entries
 
@@ -882,6 +942,17 @@ class CraftyClient:
             await client.aclose()
             raise CraftyError(503, "CRAFTY_UNREACHABLE", f"Não foi possível conectar ao Crafty ({type(exc).__name__}).") from exc
         content_type = resp.headers.get("content-type", "").lower()
+        if 300 <= resp.status_code < 400:
+            location = resp.headers.get("location", "")
+            await resp.aclose()
+            await client.aclose()
+            if "login" in location:
+                raise CraftyError(401, "INVALID_TOKEN", "Sessão do Crafty inválida.")
+            raise CraftyError(403, "NOT_AUTHORIZED", "Sem permissão para baixar o arquivo de backup.")
+        if "text/html" in content_type:
+            await resp.aclose()
+            await client.aclose()
+            raise CraftyError(502, "INVALID_CRAFTY_RESPONSE", "Resposta HTML inesperada do Crafty ao baixar o backup.")
         if resp.status_code >= 400 or "application/json" in content_type:
             raw = b""
             try:
@@ -942,7 +1013,7 @@ class CraftyClient:
         path: str,
         token: str | None = None,
         json: dict[str, Any] | None = None,
-        content: bytes | None = None,
+        content: bytes | AsyncIterator[bytes] | None = None,
         params: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         timeout: float = 10.0,
@@ -953,7 +1024,7 @@ class CraftyClient:
                 token, method, path, max_bytes=max_bytes, timeout=timeout, json_body=json
             )
             try:
-                body = _json.loads(raw)
+                body = _json_loads(raw)
             except ValueError:
                 body = {}
             resp = httpx.Response(status_code)
