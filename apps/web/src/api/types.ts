@@ -94,3 +94,36 @@ export type ConsoleWsMessage =
     }
   | { type: "pong" }
   | { type: "error"; code?: string; detail?: string };
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: string | null;
+  modified: string | null;
+  canOpen: boolean;
+  mime: string | null;
+}
+
+export interface FileListing {
+  path: string;
+  entries: FileEntry[];
+}
+
+export interface FileContent {
+  path: string;
+  content: string;
+  modifiedEpoch: number | null;
+}
+
+export interface ServerConfigPatch {
+  server_name?: string;
+  stop_command?: string;
+  auto_start?: boolean;
+  auto_start_delay?: number;
+  crash_detection?: boolean;
+  shutdown_timeout?: number;
+  server_port?: number;
+  count_players?: boolean;
+  show_status?: boolean;
+}

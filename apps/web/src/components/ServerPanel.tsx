@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Cpu,
+  FolderOpen,
   Globe,
   HardDrive,
   LayoutDashboard,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   RotateCw,
   Server,
+  Settings,
   Terminal,
   Users,
 } from "lucide-react";
@@ -24,9 +26,11 @@ import type {
 } from "../api/types";
 import { ConfirmActionModal } from "./ConfirmActionModal";
 import { ConsoleView } from "./ConsoleView";
+import { FilesView } from "./FilesView";
+import { SettingsView } from "./SettingsView";
 import { HistoryChart } from "./HistoryChart";
 
-export type ServerTab = "dashboard" | "console";
+export type ServerTab = "dashboard" | "console" | "files" | "settings";
 
 interface ServerPanelProps {
   selectedSummary: ServerSummary | null;
@@ -50,6 +54,7 @@ interface ServerPanelProps {
   onReloadLogs: () => void;
   onClearLogs: () => void;
   onSendCommand: (command: string) => Promise<boolean>;
+  onUnauthorized: () => void;
 }
 
 function statusBadge(detail: ServerDetail | null, summary: ServerSummary | null) {
@@ -132,6 +137,7 @@ export function ServerPanel({
   onReloadLogs,
   onClearLogs,
   onSendCommand,
+  onUnauthorized,
 }: ServerPanelProps) {
   const [activeTab, setActiveTab] = useState<ServerTab>("dashboard");
   const [pendingAction, setPendingAction] = useState<
@@ -261,7 +267,7 @@ export function ServerPanel({
         <div
           role="tablist"
           aria-label="Visões do servidor"
-          className="mt-5 flex gap-2 border-t border-white/[0.06] pt-4"
+          className="mt-5 flex gap-2 overflow-x-auto border-t border-white/[0.06] pt-4"
         >
           <button
             type="button"
@@ -269,7 +275,7 @@ export function ServerPanel({
             id="tab-dashboard"
             aria-selected={activeTab === "dashboard"}
             onClick={() => setActiveTab("dashboard")}
-            className={`btn-press inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
               activeTab === "dashboard"
                 ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                 : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
@@ -285,7 +291,7 @@ export function ServerPanel({
             id="tab-console"
             aria-selected={activeTab === "console"}
             onClick={() => setActiveTab("console")}
-            className={`btn-press inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
               activeTab === "console"
                 ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                 : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
@@ -299,6 +305,38 @@ export function ServerPanel({
                 aria-label="WebSocket conectado"
               />
             )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-files"
+            aria-selected={activeTab === "files"}
+            onClick={() => setActiveTab("files")}
+            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+              activeTab === "files"
+                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+            }`}
+          >
+            <FolderOpen className="h-4 w-4" aria-hidden="true" />
+            <span>Arquivos</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-settings"
+            aria-selected={activeTab === "settings"}
+            onClick={() => setActiveTab("settings")}
+            className={`btn-press inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+              activeTab === "settings"
+                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+            }`}
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+            <span>Configurações</span>
           </button>
         </div>
 
@@ -460,8 +498,23 @@ export function ServerPanel({
             error={historyError}
           />
         </>
+      ) : activeTab === "files" ? (
+        <FilesView
+          key={serverId}
+          serverId={serverId}
+          serverName={serverName}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : activeTab === "settings" ? (
+        <SettingsView
+          key={serverId}
+          serverId={serverId}
+          serverName={serverName}
+          onUnauthorized={onUnauthorized}
+        />
       ) : (
         <ConsoleView
+          key={serverId}
           serverName={serverName}
           isRunning={isRunning}
           logs={logs}

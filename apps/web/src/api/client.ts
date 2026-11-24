@@ -130,23 +130,24 @@ export function isAbortError(err: unknown): boolean {
   );
 }
 
-async function requestJson(
+export async function requestJson(
   path: string,
   init: RequestInit = {},
 ): Promise<unknown> {
   const method = (init.method ?? "GET").toUpperCase();
+  const extra = new Headers(init.headers);
   const headers: Record<string, string> = {
     Accept: "application/json",
-    ...(init.body ? { "Content-Type": "application/json" } : {}),
-    ...(method === "POST" ? { "X-Requested-With": "MinecraftHub" } : {}),
+    ...(init.body && typeof init.body === "string" && !extra.has("content-type")
+      ? { "Content-Type": "application/json" }
+      : {}),
+    ...(method !== "GET" && method !== "HEAD"
+      ? { "X-Requested-With": "MinecraftHub" }
+      : {}),
   };
-
-  if (init.headers) {
-    const extra = new Headers(init.headers);
-    extra.forEach((value, key) => {
-      headers[key] = value;
-    });
-  }
+  extra.forEach((value, key) => {
+    headers[key] = value;
+  });
 
   let response: Response;
   try {
