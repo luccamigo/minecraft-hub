@@ -460,7 +460,7 @@ def test_import_upload_rejects_bad_zip_slip_symlink_bomb_and_over_limit(env) -> 
     r_bomb = tc.post("/api/servers/import/upload", params={"filename": "bomb.zip"}, content=bomb_zip, headers=CSRF)
     assert r_bomb.status_code == 413 and "bomb.zip" not in fake.uploads
 
-    # Duas-Caras: corte 413 > 100 MB (Content-Length declarado)
+    # Regressão: corte 413 > 100 MB (Content-Length declarado)
     r_big = tc.post(
         "/api/servers/import/upload",
         params={"filename": "big.zip"},

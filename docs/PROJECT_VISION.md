@@ -30,7 +30,7 @@ Gerenciar múltiplos servidores Minecraft hoje exige alternar entre ferramentas 
 
 ## 3. Usuários-alvo
 
-1. **Proprietário / Administrador principal (Lucca)**
+1. **Administrador principal (self-hosted)**
    - Mantém o servidor Ubuntu com Docker, múltiplos servidores Minecraft (Vanilla, modded e plugins) e túneis `playit.gg`.
    - Precisa administrar ciclo de vida, console, arquivos, backups, mods, plugins, loaders e modpacks com segurança, poucos cliques e zero risco à instância de produção atual.
 2. **Operadores e moderadores autorizados (via papéis do Crafty)**
@@ -53,7 +53,7 @@ Gerenciar múltiplos servidores Minecraft hoje exige alternar entre ferramentas 
 
 ## 5. Princípios de experiência do usuário
 
-Derivados diretamente do Prompt Mestre e que orientarão o design (Selina) e o frontend (Hera):
+Diretrizes centrais que orientam o design e o frontend:
 
 1. **Contexto sempre visível:** navegação centrada no servidor selecionado, evitando confusão entre servidores.
 2. **Poucos cliques para tarefas frequentes:** iniciar/parar/reiniciar, abrir console, checar jogadores e atualizar mods acessíveis rapidamente via abas, painéis e modais (sem excesso de redirecionamentos).

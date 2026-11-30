@@ -86,7 +86,7 @@ Contraste mínimo validado por par de cores (WCAG 2.1 AA: ≥ 4.5:1 texto normal
 
 ### 2.4 Tokens Tailwind CSS (Pronto para Uso)
 
-Compatível com **Tailwind CSS v4** (`@theme` em `src/index.css`). Se a Hera usar Tailwind v3, mapear os mesmos nomes em `tailwind.config.ts`.
+Compatível com **Tailwind CSS v4** (`@theme` em `src/index.css`). Caso utilize Tailwind v3, mapear os mesmos nomes em `tailwind.config.ts`.
 
 ```css
 /* src/index.css */
@@ -293,7 +293,7 @@ Breakpoints obrigatórios para validação visual: **`390px` (mobile)**, **`820p
 
 ---
 
-## 8. Guia Direto para a Hera — Implementação da Fase 1
+## 8. Guia de Implementação — Fase 1
 
 Escopo exato alinhado a `docs/ARCHITECTURE.md` (BFF `/api/health`, `/api/auth/*`, `/api/servers*`).
 
@@ -347,7 +347,7 @@ Escopo exato alinhado a `docs/ARCHITECTURE.md` (BFF `/api/health`, `/api/auth/*`
      - Intervalo em transição (`starting`/`stopping`/`restarting`): `2s` até estabilizar ou timeout informativo.
      - Exibir texto discreto `"Atualizado há Xs"` + botão `"Atualizar agora"`.
 
-### 8.3 Checklist de Validação Visual da Fase 1 (para revisão da Selina)
+### 8.3 Checklist de Validação Visual da Fase 1
 
 Ao entregar a Fase 1, capturar evidências reais (sem dados fictícios disfarçados de reais) em **`390px`**, **`820px`** e **`1440px`** cobrindo:
 - [ ] `/login` padrão, estado de erro de credenciais e estado de erro de conexão com BFF.

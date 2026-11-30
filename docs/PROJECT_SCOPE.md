@@ -58,7 +58,7 @@ Todas as funcionalidades auditadas em [CRAFTY_PARITY.md](CRAFTY_PARITY.md) (`CP-
 
 ## 2. Funcionalidades explicitamente excluídas (Fora do escopo inicial)
 
-Conforme Prompt Mestre §11 e [MOD_MANAGEMENT.md](MOD_MANAGEMENT.md), **não entram na v1**:
+Conforme [MOD_MANAGEMENT.md](MOD_MANAGEMENT.md), **não entram na v1**:
 
 - Hospedagem comercial multiempresa (multi-tenant comercial) ou sistema de pagamentos/cobrança.
 - Marketplace próprio de mods ou hospedagem própria de binários de terceiros.
@@ -103,14 +103,14 @@ Conforme Prompt Mestre §11 e [MOD_MANAGEMENT.md](MOD_MANAGEMENT.md), **não ent
 | **Crafty Controller 4** (`v4.9.0+`) | Motor de servidores, processos Java, backups e RBAC | Mudanças de contrato da API v2 em versões futuras; mitigado por testes de integração contra imagem pinada. |
 | **Modrinth API v2** | Busca, versões, hashes e metadados de mods, plugins e `.mrpack` | Rate limits e disponibilidade externa; obrigatório enviar `User-Agent` próprio e validar hashes. |
 | **Docker / Docker Compose em Ubuntu Server** | Ambiente de execução isolado (teste e futura implantação) | Volumes persistentes devem ser configurados sem tocar na produção até aprovação. |
-| **Autorização e dados do proprietário (Lucca)** | Inspeção futura do servidor Ubuntu, decisões de acesso externo e aprovação de implantação | Bloqueia apenas a etapa de migração para produção, não o desenvolvimento local isolado. |
+| **Validação do ambiente de produção** | Inspeção futura do servidor Ubuntu, decisões de acesso externo e aprovação de implantação | Bloqueia apenas a etapa de migração para produção, não o desenvolvimento local isolado. |
 | **`playit.gg`** | Endereços externos dos servidores | Escopo v1 restrito a leitura/associação assistida. |
 
 ---
 
 ## 6. Critérios globais de aceitação do escopo
 
-Baseados no Prompt Mestre §10 e detalhados em [REQUIREMENTS.md](REQUIREMENTS.md):
+Detalhados em [REQUIREMENTS.md](REQUIREMENTS.md):
 
 1. **Isolamento:** instalar, atualizar ou remover um mod/plugin no servidor A não altera nenhum arquivo ou metadado do servidor B.
 2. **Compatibilidade:** a busca não sugere automaticamente versão incompatível com o Minecraft/loader do servidor, nem instala mod `server_side: unsupported`.
@@ -129,17 +129,17 @@ O projeto será considerado concluído na versão v1 (candidata à implantação
 - Todas as Fases 0 a 5 do [ROADMAP.md](ROADMAP.md) tiverem seus gates de saída cumpridos com evidência reproduzível.
 - A matriz [CRAFTY_PARITY.md](CRAFTY_PARITY.md) tiver os itens do escopo v1 com estado `validado` (ou exceção explicitamente aprovada pelo proprietário).
 - As suítes de testes unitários, integração (Crafty de teste), isolamento, segurança, recuperação e E2E (desktop e mobile) descritas em [TESTING.md](TESTING.md) tiverem passado sem defeito grave aberto.
-- A revisão de código (Duas-Caras) e a revisão de segurança (Charada) tiverem emitido aprovação.
-- Os documentos de implantação (`docs/DEPLOYMENT.md`), segurança (`docs/SECURITY.md`), operação (`README.md`, `AGENTS.md`, `CHANGELOG.md`) e o procedimento de migração e rollback estiverem atualizados e revisados (Pinguim).
-- O proprietário (Lucca) tiver recebido o relatório final com evidências e **aprovado explicitamente** a implantação em produção (nenhuma alteração na produção ocorre antes dessa aprovação).
+- A revisão de código e a revisão de segurança tiverem sido concluídas sem pendências críticas.
+- Os documentos de implantação (`docs/DEPLOYMENT.md`), segurança (`docs/SECURITY.md`), operação (`README.md`, `CHANGELOG.md`) e o procedimento de migração e rollback estiverem atualizados e revisados.
+- O mantenedor tiver validado o relatório final com evidências antes da implantação em produção.
 
 ---
 
-## 8. Decisões de produto aprovadas pelo Lucca (23/11/2026)
+## 8. Decisões de produto registradas (23/11/2026)
 
 | ID | Decisão | Opção aprovada | Detalhamento | Impacto / Aplicação |
 |---|---|---|---|---|
-| **D-MH-01** | Validação do MVP | **Opção A** (Validar MVP ao fim da Fase 3 antes da Fase 4) | O MVP das Fases 1 a 3 (paridade prioritária do Crafty + mods/plugins via Modrinth) será homologado com o Lucca em ambiente de testes antes de iniciar a complexidade de loaders e modpacks da Fase 4. | Antecipa feedback real de usabilidade e segurança antes da Fase 4. |
+| **D-MH-01** | Validação do MVP | **Opção A** (Validar MVP ao fim da Fase 3 antes da Fase 4) | O MVP das Fases 1 a 3 (paridade prioritária do Crafty + mods/plugins via Modrinth) será homologado em ambiente de testes antes de iniciar a complexidade de loaders e modpacks da Fase 4. | Antecipa feedback real de usabilidade e segurança antes da Fase 4. |
 | **D-MH-02** | Acesso externo ao painel | **Opção A** (Rede local + VPN na v1) | O acesso administrativo externo será feito via rede local e VPN privada (ex.: Tailscale/WireGuard). Fica vedada a exposição direta à internet pública ou o uso do túnel `playit.gg` para o painel na v1. | Define diretrizes de rede em `docs/SECURITY.md` e `docs/DEPLOYMENT.md`. |
 | **D-MH-03** | Política de backup prévio para mods | **Opção A** (Obrigatório em operações estruturais; opcional pré-marcado para mod avulso) | Backup automático compulsório no Crafty antes de operações estruturais (troca de loader, modpacks, migrações); em instalação/remoção de mod avulso, o backup é opcional porém pré-marcado por padrão na UI. | Rege a lógica do resolvedor e da interface na Fase 3. |
 | **D-MH-04** | Escopo de autenticação da Fase 1/2 | **Opção A** (Usuário/senha + TOTP primeiro; Passkey e perfil público no fim da Fase 2) | Prioriza login seguro via usuário/senha e sessão HttpOnly na Fase 1 e TOTP na Fase 2. Passkey e perfil público (`CP-14`) ficam para o fechamento da Fase 2 ou pós-MVP. | Direcionou a entrega da Fase 1 e backlog da Fase 2. |

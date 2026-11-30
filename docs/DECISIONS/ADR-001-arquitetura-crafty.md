@@ -1,7 +1,7 @@
 ﻿# ADR-001 — Estratégia de Integração com o Crafty Controller
 
 - **Status:** Aceita (Fase 0 — 23/11/2026)
-- **Decisores:** Arquitetura (Batman) com base no Prompt Mestre
+- **Decisores:** Arquitetura do projeto
 - **Referência auditada:** `crafty-controller/crafty-4` tag `v4.9.0` (`ae80dabb77f1592afec6e178c8ce0715fe571b1a`)
 
 ## Contexto

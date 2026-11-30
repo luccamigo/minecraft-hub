@@ -17,7 +17,7 @@ Estado: **Fase 0 (planejado; suítes ainda não implementadas)**.
 5. **Testes de recuperação e persistência**
    - Simular falha de atualização e confirmar restauração real a partir do backup do Crafty.
    - Recriar containers do Docker Compose de teste e confirmar que volumes persistentes mantêm os dados.
-6. **Testes ponta a ponta (E2E — Playwright / Harley)**
+6. **Testes ponta a ponta (E2E — Playwright)**
    - Fluxos principais em desktop e mobile, sem `retries` para mascarar falhas.
 
 ## Regra de evidência

@@ -141,7 +141,7 @@ Regras para produção:
 
 ---
 
-## 8. Informações a coletar do Ubuntu Server (quando o Lucca autorizar)
+## 8. Checklist pré-implantação em produção
 
 Nenhuma das informações abaixo foi presumida ou consultada nesta fase local. Quando houver autorização explícita para inspeção somente leitura via SSH no Ubuntu Server, precisaremos coletar:
 

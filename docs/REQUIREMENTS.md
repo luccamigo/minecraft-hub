@@ -9,7 +9,7 @@
 ## Convenções
 
 - **Prioridade:** `P0` (obrigatório para fundação/MVP), `P1` (obrigatório para v1 completa), `P2` (complementar na v1).
-- **Limites numéricos:** valores de desempenho ou tempo sem validação prévia aparecem marcados como `[proposta — validar com Lucca]`.
+- **Limites numéricos:** valores de desempenho ou tempo sem validação prévia aparecem marcados como `[meta proposta]`.
 - **Formato:** cada requisito traz identificador único, rastreabilidade, cenário testável (`Dado / Quando / Então`) e casos de erro ou permissão relevantes.
 
 ---
@@ -185,7 +185,7 @@
 ### 2.4. Confiabilidade, observabilidade e desempenho (`RNF-CON`)
 - **`RNF-CON-01` (Saúde e logs estruturados):** endpoint `/api/health` e health checks de container no Docker Compose; logs estruturados (JSON) sem vazar segredos.
 - **`RNF-CON-02` (Recuperação verificada):** nenhuma estratégia de rollback é considerada válida sem teste real de restauração em ambiente isolado.
-- **`RNF-CON-03` (Metas de resposta — `[proposta — validar com Lucca]`):**
+- **`RNF-CON-03` (Metas de resposta — `[meta proposta]`):**
   - Listagem de servidores e leitura de status em rede local Docker: `< 1s` em P95.
   - Entrega de linhas do console via WebSocket em rede local: `< 500ms` após emissão no Crafty.
   - Retorno da busca de mods no Modrinth (dependente de rede externa): feedback de carregamento imediato (`< 100ms`) e timeout controlado com mensagem clara em falha.
@@ -221,8 +221,8 @@
 | `RF-MPK-01` | P1 | 4 | Prompt §5.5 | Importação `.mrpack` em servidor descartável + testes de `env.server`, path traversal, hash inválido e rollback | `não verificado` |
 | `RF-PLY-01` | P1 | 5 | Prompt §5.7 | Verificação de exibição/associação de endereço `playit.gg` sem alterar túneis/portas | `não verificado` |
 | `RF-PLY-02` | P2 | 5 | Prompt §5.6 | Relatório técnico de viabilidade + validação do fluxo suportado (se aplicável) | `não verificado` |
-| `RNF-SEG-01`–`06` | P0 | 1–5 | Prompt §6 | Revisão Charada + testes automatizados de segurança (`TESTING.md`) | `não verificado` |
+| `RNF-SEG-01`–`06` | P0 | 1–5 | Segurança | Revisão de segurança + testes automatizados (`TESTING.md`) | `não verificado` |
 | `RNF-ISO-01`–`02` | P0 | 1–3 | Prompt §10 | Teste de isolamento servidor A vs. B + teste de recriação de containers Docker | `não verificado` |
-| `RNF-USA-01`–`03` | P0 | 1–5 | Prompt §3 | Revisão visual Selina + testes E2E Playwright (Harley) em desktop e mobile | `não verificado` |
-| `RNF-CON-01`–`03` | P0 | 1–5 | Prompt §6 | Verificação de `/api/health`, logs JSON e medições em ambiente de teste | `não verificado` |
+| `RNF-USA-01`–`03` | P0 | 1–5 | Usabilidade | Revisão visual + testes E2E Playwright em desktop e mobile | `não verificado` |
+| `RNF-CON-01`–`03` | P0 | 1–5 | Segurança | Verificação de `/api/health`, logs JSON e medições em ambiente de teste | `não verificado` |
 | `RNF-IMP-01`–`02` | P0 | 1, 5 | Prompt §2, §6 | Subida limpa via Docker Compose + revisão `DEPLOYMENT.md` e procedimento de rollback | `não verificado` |

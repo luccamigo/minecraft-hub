@@ -415,7 +415,7 @@ def test_tasks_crud_validation_and_anti_false_success(env) -> None:
     assert cr.json()["task"]["cron_string"] == "0 4 * * *"
 
     assert tc.patch(f"/api/servers/{SRV}/tasks/{tid}", json={}, headers=CSRF).status_code == 400
-    # Duas-Caras: PATCH revalida coerencia cruzada no estado mesclado
+    # Regressão: PATCH revalida coerencia cruzada no estado mesclado
     assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"action": "command"}, headers=CSRF).status_code == 422
     assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"interval_type": "reaction"}, headers=CSRF).status_code == 422
     assert tc.patch(f"/api/servers/{SRV}/tasks/10", json={"interval_type": ""}, headers=CSRF).status_code == 422
@@ -517,7 +517,7 @@ def test_users_crud_self_delete_block_and_sanitization(env) -> None:
     uid = cr.json()["user_id"]
     assert tc.post("/api/admin/users", json={"username": "novo_op", "password": "Password123!"}, headers=CSRF).status_code == 409
 
-    # Duas-Caras: PATCH com password="" normaliza para None e mantem senha atual; senha curta segue 422
+    # Regressão: PATCH com password="" normaliza para None e mantem senha atual; senha curta segue 422
     assert tc.patch("/api/admin/users/2", json={"password": "short"}, headers=CSRF).status_code == 422
     up_user = tc.patch("/api/admin/users/2", json={"password": "", "enabled": False}, headers=CSRF)
     assert up_user.status_code == 200 and up_user.json()["user"]["enabled"] is False

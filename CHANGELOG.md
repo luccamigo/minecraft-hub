@@ -26,7 +26,7 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
   - Ícone `/favicon.ico` para evitar erros 404 de navegação.
 - **Testes e Aceite Ponta a Ponta:**
   - Suíte de testes unitários e de integração no backend (`pytest`) e frontend (`vitest`).
-  - Aceite ponta a ponta com Crafty 4.9.0 real em Docker e Chromium automatizado (`playwright-cli`), aprovado sem mocks pela Harley (`Shared/equipe/entregas/minecraft-hub-fase1-harley/relatorio-aceite-fase1.md`), validando login, cookies, listagem, ciclo de vida (`start_server`/`stop_server`), RBAC (403 para perfil somente leitura) e logout.
+  - Aceite ponta a ponta com Crafty 4.9.0 real em Docker e Chromium automatizado (`playwright-cli`), aprovado sem mocks em ambiente isolado, validando login, cookies, listagem, ciclo de vida (`start_server`/`stop_server`), RBAC (403 para perfil somente leitura) e logout.
 
 ### Adicionado (Fase 0 — Documentação e Planejamento Arquitetural)
 - Estrutura inicial do repositório (`apps/api`, `apps/web`, `docker`, `docs/`, `docs/DECISIONS`).
