@@ -2079,6 +2079,11 @@ def create_app(
             await websocket.close(code=1008, reason="Sessão inválida ou expirada.")
             return
 
+        # Contas restritas (ex.: MCP) nao usam o console WebSocket; nega antes de consultar o Crafty.
+        if session.username.strip().lower() in cfg.restricted_users:
+            await websocket.close(code=1008, reason="Esta conta não pode usar o console interativo.")
+            return
+
         try:
             sid = validate_server_id(server_id)
         except HTTPException:

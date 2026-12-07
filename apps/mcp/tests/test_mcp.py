@@ -243,3 +243,32 @@ def test_config_requires_token():
     s = load_settings({**base, "HUB_MCP_TOKEN": TOKEN})
     assert TOKEN not in repr(s) and "p'" not in repr(s)
     assert s.hub_url == "http://api:8080"
+
+
+
+def test_bearer_rejects_empty_token():
+    from app.auth import BearerAuth
+
+    with pytest.raises(ValueError):
+        BearerAuth(lambda *a: None, "")
+
+
+def test_hub_client_closed_on_shutdown(fake):
+    hub_holder = {}
+    import app.main as m
+
+    orig = m.HubClient
+
+    class Spy(orig):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            hub_holder["hub"] = self
+
+    m.HubClient = Spy
+    try:
+        app = create_app(Settings(token=TOKEN, username="mcp-bot", password=PASSWORD), transport=httpx.MockTransport(fake.handler))
+        with TestClient(app):
+            assert not hub_holder["hub"]._http.is_closed
+        assert hub_holder["hub"]._http.is_closed
+    finally:
+        m.HubClient = orig

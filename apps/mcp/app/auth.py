@@ -7,6 +7,8 @@ import hmac
 
 class BearerAuth:
     def __init__(self, app, token: str) -> None:
+        if not token:
+            raise ValueError("Token do MCP vazio: recusando subir sem autenticação.")
         self.app = app
         self._token = token.encode()
 

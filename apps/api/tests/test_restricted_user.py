@@ -85,3 +85,24 @@ def test_restricted_user_allowed_routes_reach_bff():
         body = {"command": "list"} if path.endswith("stdin") else None
         r = tc.request(method, path, headers=CSRF, json=body)
         assert r.status_code != 403, (method, path, r.text)
+
+def test_restricted_user_websocket_denied_before_crafty():
+    tc, upstream = _app(("mcp-bot",))
+    _login(tc, "mcp-bot")
+    upstream.clear()
+    with pytest.raises(Exception):  # WebSocketDisconnect (1008)
+        with tc.websocket_connect(f"/api/ws/servers/{SID}/console", headers={"Origin": "http://localhost:5173"}) as ws:
+            ws.receive_text()
+    assert upstream == []
+
+
+def test_normal_user_websocket_still_reaches_crafty():
+    tc, upstream = _app(("mcp-bot",))
+    _login(tc, "admin")
+    upstream.clear()
+    try:
+        with tc.websocket_connect(f"/api/ws/servers/{SID}/console", headers={"Origin": "http://localhost:5173"}):
+            pass
+    except Exception:
+        pass  # sem upstream WS real; o que importa e a pre-checagem de LOGS ter ido ao Crafty
+    assert any("logs" in p for _, p in upstream)
