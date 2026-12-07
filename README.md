@@ -148,6 +148,14 @@ Guias técnicos em `docs/`:
 
 ---
 
+---
+
+## Servidor MCP (opcional)
+
+Assistentes de IA podem operar o Hub (listar servidores, ver logs/status, enviar comando, ligar/desligar/reiniciar, rodar backup) por um servidor MCP em `http://<host>:<HUB_PORT>/mcp`, protegido por `HUB_MCP_TOKEN` e agindo pelas permissões de um usuário restrito do Crafty. Ative com `COMPOSE_PROFILES=...,mcp` e as variáveis `HUB_MCP_*` do `.env.example`. Passo a passo: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#6-servidor-mcp-assistentes-de-ia-operando-o-hub). Testes: `cd apps/mcp && pytest`.
+
+---
+
 ## Licença
 
 Distribuído sob a licença **MIT**. Veja [LICENSE](LICENSE) para mais detalhes.

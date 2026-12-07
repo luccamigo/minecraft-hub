@@ -42,6 +42,24 @@ from app.sessions import LoginRateLimiter, SessionRecord, SessionStore
 SESSION_COOKIE = "mchub_session"
 CSRF_HEADER_NAME = "X-Requested-With"
 CSRF_HEADER_VALUE = "MinecraftHub"
+_U = r"[0-9a-fA-F-]{36}"
+# Allowlist das contas restritas (HUB_RESTRICTED_USERS): leitura, console, energia e executar backup.
+# Nada de apagar/restaurar backup, arquivos, usuarios, config, clonar/criar/apagar servidor.
+RESTRICTED_ALLOWED = (
+    ("GET", re.compile(r"/api/auth/me")),
+    ("GET", re.compile(r"/api/servers")),
+    ("GET", re.compile(rf"/api/servers/{_U}")),
+    ("GET", re.compile(rf"/api/servers/{_U}/(stats|logs|backups)")),
+    ("POST", re.compile(rf"/api/servers/{_U}/stdin")),
+    ("POST", re.compile(rf"/api/servers/{_U}/action/(start|stop|restart)_server")),
+    ("POST", re.compile(rf"/api/servers/{_U}/backups/{_U}/run")),
+)
+
+
+def restricted_allows(method: str, path: str) -> bool:
+    return any(method == m and rx.fullmatch(path) for m, rx in RESTRICTED_ALLOWED)
+
+
 ALLOWED_ACTIONS = frozenset({"start_server", "stop_server", "restart_server"})
 _JAR_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.jar")
 MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -715,10 +733,12 @@ def create_app(
             if ref_origin not in allowed_origins:
                 raise HTTPException(status_code=403, detail="Origem não autorizada.")
 
-    def require_session(mchub_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> SessionRecord:
+    def require_session(request: Request, mchub_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> SessionRecord:
         record = sessions.get(mchub_session)
         if not record:
             raise HTTPException(status_code=401, detail="Sessão inválida ou expirada.")
+        if record.username.strip().lower() in cfg.restricted_users and not restricted_allows(request.method, request.url.path):
+            raise HTTPException(status_code=403, detail="Esta conta só pode usar as operações liberadas para integrações.")
         return record
 
     def validate_server_id(server_id: str) -> str:
