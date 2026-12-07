@@ -1,6 +1,27 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: Monocraft;
+  src: url("/fonts/Monocraft.otf") format("opentype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Monocraft;
+  src: url("/fonts/Monocraft-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@theme inline {
+  --font-sans: var(--font-hub);
+  --font-mono: var(--font-hub);
+  --font-serif: var(--font-hub);
+}
+
 :root {
+  --font-hub: Monocraft, ui-monospace, monospace;
   --bg-canvas: #090b0f;
   --bg-surface: #10131a;
   --bg-elevated: #141822;
@@ -9,6 +30,11 @@
   --border-strong: rgba(255, 255, 255, 0.12);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html {
+  font-family: var(--font-hub);
+  font-variant-ligatures: none;
 }
 
 html,
