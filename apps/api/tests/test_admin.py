@@ -639,3 +639,44 @@ def test_admin_auth_csrf_and_403_preserves_session(env) -> None:
         "/api/admin/logs/audit",
     ):
         assert anon.get(url).status_code == 401
+
+
+def test_create_user_sends_enabled_in_permissions_and_surfaces_crafty_400() -> None:
+    fake = FakeCraftyAdmin()
+    sent: list[dict] = []
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.method in ("POST", "PATCH") and request.url.path.rstrip("/").startswith("/api/v2/users"):
+            sent.append(json.loads(request.content))
+        if request.method == "POST" and request.url.path.rstrip("/") == "/api/v2/users" and json.loads(request.content)["username"] == "bad_name":
+            return httpx.Response(400, json={"status": "error", "error": "INVALID_JSON_SCHEMA", "error_data": "username userName"})
+        return fake.handler(request)
+
+    client = CraftyClient("https://crafty.local", transport=httpx.MockTransport(spy))
+    tc = TestClient(create_app(crafty_client=client))
+    assert tc.post("/api/auth/login", json={"username": "admin", "password": "s"}, headers=CSRF).status_code == 200
+
+    cr = tc.post(
+        "/api/admin/users",
+        json={"username": "mcp_bot", "password": "Password123!", "roles": [1], "permissions": ["SERVER_CREATION"]},
+        headers=CSRF,
+    )
+    assert cr.status_code == 201
+    assert sent[-1]["permissions"] == [{"name": "SERVER_CREATION", "quantity": 0, "enabled": True}]
+
+    up = tc.patch(f"/api/admin/users/{cr.json()['user_id']}", json={"permissions": ["USER_CONFIG"]}, headers=CSRF)
+    assert up.status_code == 200
+    assert sent[-1]["permissions"] == [{"name": "USER_CONFIG", "quantity": 0, "enabled": True}]
+
+    bad = tc.post("/api/admin/users", json={"username": "bad_name", "password": "Password123!"}, headers=CSRF)
+    assert bad.status_code == 400
+    assert "Crafty: username userName" in bad.json()["detail"]
+
+
+def test_username_must_match_crafty_rules(env) -> None:
+    tc, _ = env if isinstance(env, tuple) else (env, None)
+    assert tc.post("/api/auth/login", json={"username": "admin", "password": "s"}, headers=CSRF).status_code == 200
+    for bad in ("Mcp_Bot", "mcp-bot", "mcp.bot", "ab", "a" * 21):
+        r = tc.post("/api/admin/users", json={"username": bad, "password": "Password123!"}, headers=CSRF)
+        assert r.status_code == 422, bad
+        assert "minúsculas" in r.text or "at most 20" in r.text

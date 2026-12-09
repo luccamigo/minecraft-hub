@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker a
 
 
 def test_compose_config_valid_with_mcp_profile():
-    env = {**os.environ, "HUB_MCP_TOKEN": "x" * 32, "HUB_MCP_USERNAME": "mcp-bot", "HUB_MCP_PASSWORD": "p"}
+    env = {**os.environ, "HUB_MCP_TOKEN": "x" * 32, "HUB_MCP_USERNAME": "mcp_bot", "HUB_MCP_PASSWORD": "p"}
     r = subprocess.run(["docker", "compose", "--profile", "mcp", "config", "-q"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 

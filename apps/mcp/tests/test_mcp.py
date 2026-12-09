@@ -33,7 +33,7 @@ class FakeHub:
         body = json.loads(request.content) if request.content else None
         if path == "/api/auth/login":
             assert request.headers["x-requested-with"] == "MinecraftHub"
-            assert body == {"username": "mcp-bot", "password": PASSWORD}
+            assert body == {"username": "mcp_bot", "password": PASSWORD}
             self.logins += 1
             self.valid_session = f"sess{self.logins}"
             return httpx.Response(200, json={"status": "ok"}, headers={"set-cookie": f"mchub_session=sess{self.logins}; HttpOnly; Path=/"})
@@ -68,7 +68,7 @@ def fake():
 
 @pytest.fixture
 def hub(fake):
-    return HubClient("http://api:8080", "mcp-bot", PASSWORD, transport=httpx.MockTransport(fake.handler))
+    return HubClient("http://api:8080", "mcp_bot", PASSWORD, transport=httpx.MockTransport(fake.handler))
 
 
 @pytest.fixture
@@ -188,7 +188,7 @@ def test_login_failure_is_reported_without_password():
     def deny(request):
         return httpx.Response(401, json={"detail": "Credenciais inválidas."})
 
-    hub = HubClient("http://api:8080", "mcp-bot", PASSWORD, transport=httpx.MockTransport(deny))
+    hub = HubClient("http://api:8080", "mcp_bot", PASSWORD, transport=httpx.MockTransport(deny))
     with pytest.raises(ToolError) as e:
         call(build_server(hub), "list_servers")
     assert PASSWORD not in str(e.value)
@@ -198,7 +198,7 @@ def test_login_failure_is_reported_without_password():
 
 @pytest.fixture
 def client(fake):
-    app = create_app(Settings(token=TOKEN, username="mcp-bot", password=PASSWORD), transport=httpx.MockTransport(fake.handler))
+    app = create_app(Settings(token=TOKEN, username="mcp_bot", password=PASSWORD), transport=httpx.MockTransport(fake.handler))
     with TestClient(app) as c:
         yield c
 
@@ -266,7 +266,7 @@ def test_hub_client_closed_on_shutdown(fake):
 
     m.HubClient = Spy
     try:
-        app = create_app(Settings(token=TOKEN, username="mcp-bot", password=PASSWORD), transport=httpx.MockTransport(fake.handler))
+        app = create_app(Settings(token=TOKEN, username="mcp_bot", password=PASSWORD), transport=httpx.MockTransport(fake.handler))
         with TestClient(app):
             assert not hub_holder["hub"]._http.is_closed
         assert hub_holder["hub"]._http.is_closed

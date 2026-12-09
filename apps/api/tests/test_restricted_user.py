@@ -52,8 +52,8 @@ DENIED = [
 
 @pytest.mark.parametrize("method,path", DENIED)
 def test_restricted_user_denied_without_touching_crafty(method, path):
-    tc, upstream = _app(("mcp-bot",))
-    _login(tc, "MCP-Bot")  # case-insensitive
+    tc, upstream = _app(("mcp_bot",))
+    _login(tc, "MCP_Bot")  # case-insensitive
     upstream.clear()
     r = tc.request(method, path, headers=CSRF, json={})
     assert r.status_code == 403, (method, path, r.status_code)
@@ -63,15 +63,15 @@ def test_restricted_user_denied_without_touching_crafty(method, path):
 
 @pytest.mark.parametrize("method,path", DENIED)
 def test_normal_user_is_unaffected(method, path):
-    tc, upstream = _app(("mcp-bot",))
+    tc, upstream = _app(("mcp_bot",))
     _login(tc, "admin")
     r = tc.request(method, path, headers=CSRF, json={})
     assert r.status_code != 403 or upstream  # nao barrado pela allowlist (pode falhar por validacao propria)
 
 
 def test_restricted_user_allowed_routes_reach_bff():
-    tc, upstream = _app(("mcp-bot",))
-    _login(tc, "mcp-bot")
+    tc, upstream = _app(("mcp_bot",))
+    _login(tc, "mcp_bot")
     for method, path in [
         ("GET", "/api/servers"),
         ("GET", f"/api/servers/{SID}"),
@@ -87,8 +87,8 @@ def test_restricted_user_allowed_routes_reach_bff():
         assert r.status_code != 403, (method, path, r.text)
 
 def test_restricted_user_websocket_denied_before_crafty():
-    tc, upstream = _app(("mcp-bot",))
-    _login(tc, "mcp-bot")
+    tc, upstream = _app(("mcp_bot",))
+    _login(tc, "mcp_bot")
     upstream.clear()
     with pytest.raises(Exception):  # WebSocketDisconnect (1008)
         with tc.websocket_connect(f"/api/ws/servers/{SID}/console", headers={"Origin": "http://localhost:5173"}) as ws:
@@ -97,7 +97,7 @@ def test_restricted_user_websocket_denied_before_crafty():
 
 
 def test_normal_user_websocket_still_reaches_crafty():
-    tc, upstream = _app(("mcp-bot",))
+    tc, upstream = _app(("mcp_bot",))
     _login(tc, "admin")
     upstream.clear()
     try:

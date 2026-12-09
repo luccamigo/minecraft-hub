@@ -136,7 +136,7 @@ def _validate_server_name(value: str) -> str:
 
 _TIME_HHMM_RE = re.compile(r"^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$")
 _COLOR_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,20}$")
+_USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
 _ROLE_NAME_RE = re.compile(r"^[^,\[\]]{1,64}$")
 _PERM_MASK_RE = re.compile(r"^[01]{8}$")
 
@@ -279,7 +279,7 @@ class UserCreateRequest(BaseModel):
     def _user_ok(cls, value: str) -> str:
         value = value.strip()
         if not _USERNAME_RE.fullmatch(value):
-            raise ValueError("username deve ter 2 a 20 caracteres alfanuméricos, '.', '_' ou '-'.")
+            raise ValueError("username deve ter 3 a 20 caracteres: apenas letras minúsculas, números e '_'.")
         return value
 
 
@@ -309,7 +309,7 @@ class UserUpdateRequest(BaseModel):
             return None
         value = value.strip()
         if not _USERNAME_RE.fullmatch(value):
-            raise ValueError("username deve ter 2 a 20 caracteres alfanuméricos, '.', '_' ou '-'.")
+            raise ValueError("username deve ter 3 a 20 caracteres: apenas letras minúsculas, números e '_'.")
         return value
 
 
@@ -628,6 +628,8 @@ def _raise_admin_error(exc: CraftyError, default_msg: str) -> None:
         msg = "Não foi possível conectar ao Crafty."
     elif status >= 500:
         status, msg = 502, default_msg
+    elif status == 400 and exc.detail:
+        msg = f"{default_msg} Crafty: {exc.detail}"
     else:
         msg = default_msg
     raise HTTPException(status_code=status, detail=msg) from exc
@@ -1863,7 +1865,7 @@ def create_app(
         if payload.email:
             body["email"] = payload.email
         if payload.permissions:
-            body["permissions"] = [{"name": p, "quantity": 0} for p in payload.permissions]
+            body["permissions"] = [{"name": p, "quantity": 0, "enabled": True} for p in payload.permissions]
         try:
             uid = await crafty.create_user(session.crafty_token, body)
         except CraftyError as exc:
@@ -1883,7 +1885,7 @@ def create_app(
         if not changes:
             raise HTTPException(status_code=400, detail="Informe ao menos um campo para atualizar o usuário.")
         if "permissions" in changes and changes["permissions"] is not None:
-            changes["permissions"] = [{"name": p, "quantity": 0} for p in changes["permissions"]]
+            changes["permissions"] = [{"name": p, "quantity": 0, "enabled": True} for p in changes["permissions"]]
         try:
             await crafty.get_user(session.crafty_token, uid)
             await crafty.update_user(session.crafty_token, uid, changes)
